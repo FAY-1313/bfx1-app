@@ -33,6 +33,7 @@ import { PASSTHROUGH_MODULES, MODULE_PARAM_RANGES, getModuleOffRegs, applyWhitel
 import { CAB_SETS } from './_def/cabinetDef';
 import { TONE25_CABS, TONE25_HEADS } from './_def/tone25';
 import { PRESETS25, type Preset25Spec } from './_def/presets25';
+import { HW_HEAD_BASE_REGS, HW_CAB_BANDS } from './_def/presets25HwFrozen';
 import { buildLocalBank2026Seeds, buildMyToneBank2026 } from './localBank2026';
 import { CABINET_PEQ } from '../data/cabinetPeqData';
 /* ★★★ 2026-10-31（用户拍板·第二次修正）：预设库 16 格 = **固件出厂 16 档**，
@@ -670,11 +671,15 @@ function buildFwPreset(ch: FwChannel, slot: number, skeleton?: LocalPreset): Loc
 function buildPreset25(spec: Preset25Spec): LocalPreset {
   const amp = TONE25_HEADS.find((h) => h.key === spec.ampKey) ?? TONE25_HEADS[0];
   const cab = TONE25_CABS.find((c) => c.key === spec.cabKey) ?? TONE25_CABS[0];
+  /* ★ 2026-11-30：预设库 = 硬件频道表，寄存器取冻结快照（presets25HwFrozen.ts），
+     不跟随 tone25.ts 的重新调音；型号 key / 名称仍取自 tone25。 */
+  const ampRegs = HW_HEAD_BASE_REGS[amp.key] ?? amp.baseRegs;
+  const cabBands = HW_CAB_BANDS[cab.key] ?? cab.bands;
   const cabRegs: Record<number, number> = { 107: 0, 254: 47, 255: 1, 256: 150, 257: 40, 258: 12, 259: 0 };
-  for (let i = 0; i < Math.min(35, cab.bands.length); i++) cabRegs[108 + i] = cab.bands[i];
+  for (let i = 0; i < Math.min(35, cabBands.length); i++) cabRegs[108 + i] = cabBands[i];
   const registers: Record<number, number> = {
     0: 1, 7: 1, 42: 1, 215: 1, 221: 1, 224: 1,
-    ...amp.baseRegs,
+    ...ampRegs,
     ...cabRegs,
     /* ★ 2026-11-16：253 与组号绑定 —— 2a–4d 属于第 2/3/4 组，必须写 0
        （A 组 1a–1d 才写 1，见 firmwareBank 的 A 组补丁）。 */
@@ -1361,7 +1366,8 @@ const LOCAL_SEED_KEY = 'bfx_localBankSeeds_v31';
  *  只把仍叫出厂名字的格子刷新为新参数（音量 239 + 激励器 PGA）。
  *  用户改过名 / 另存的音色不动。 */
 const LOCAL_SEED_CONTENT_KEY = 'bfx_localBank2026_content';
-const LOCAL_SEED_CONTENT_VER = '2026-11-17-new-mybank-12g4b';
+/* ★ 2026-11-30：v3 调音（新箱头 / 箱体 / 效果器参数）→ 仍是出厂名的格子刷新一次。 */
+const LOCAL_SEED_CONTENT_VER = '2026-11-30-tone-v8-banks';
 /* ★ 2026-11-16（用户拍板）：四组重构 —— 1 组线材直通、2 组 US CLEAN、
    3 组马歇尔 PLEXI、4 组贝斯（后两档带 ≤5 dB 过载）。
    下表同时保留**上一版**的出厂名（CRUNCH/SOLO/FINGER…），
@@ -1378,6 +1384,9 @@ const LOCAL_FACTORY_NAMES = new Set([
   'PLEXI CRUNCH',
   'TIGHT CLEAN', 'TIGHT CRUNCH', 'TIGHT RHYTHM', 'TIGHT LEAD',
   'CHIME CRUNCH', 'CHIME SOLO',
+  /* ★ 2026-11-30：补齐当前 16 档里之前漏掉的出厂名（否则这 9 格永远刷不到） */
+  'CHIME TWANG', 'PUNCH CLEAN', 'PUNCH EDGE', 'PUNCH RHYTHM', 'PUNCH LEAD',
+  'BASS 1200 CLEAN', 'BASS 1200 ROUND', 'BASS 1200 BRIGHT', 'BASS 1200 DRIVE',
   'BASS FINGER', 'BASS PICK',
 ]);
 

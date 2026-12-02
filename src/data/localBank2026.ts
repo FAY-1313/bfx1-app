@@ -3,6 +3,8 @@ import { TONE25_CABS, TONE25_HEADS } from './_def/tone25';
 import { OD10_MODELS } from './_def/od10';
 import { COMP_MODELS } from './_def/compressorDef';
 import { CHORUS_PRESETS, DELAY_PRESETS, REVERB_PRESETS } from './_def/fxPresets';
+import { HEAD_CHANNEL_FITS } from './_def/headFits';
+import { peqAdjustGain } from './peqCodec';
 
 /**
  * 我的音色库 · 2026-11-16 four-platform bank
@@ -29,10 +31,18 @@ import { CHORUS_PRESETS, DELAY_PRESETS, REVERB_PRESETS } from './_def/fxPresets'
 
 interface LocalTone {
   name: string;
-  gainDb: number;
-  volDb: number;
-  masterDb: number;
+  /** ★ 2026-11-30：箱头整组寄存器取自某个通道的 NAM 拟合（_def/headFits.ts 的 key）。
+   *  给了它就不要再给 gainDb / volDb / driveDb / vol2Db —— 那些值已经在拟合结果里。 */
+  headFit?: string;
+  gainDb?: number;
+  volDb?: number;
+  /** 箱头 MASTER（reg 239），dB。不给 = 用该通道 / 型号自带的默认值（清音 −2，失真 −4…−8）。 */
+  masterDb?: number;
   gate: number;
+  /** 箱头第二级 DRIVE（reg 79）的绝对值，dB。优先于 driveSteps。 */
+  driveDb?: number;
+  /** Mx 限幅器补偿增益（reg 259），0…12 dB —— 削波后留了余量的音色用它把响度补回来。 */
+  limGainDb?: number;
   /** 箱头第二级 DRIVE（reg 79）相对型号原值的增量（"两级"= +4） */
   driveSteps?: number;
   /** 箱头 VOL2（reg 81），dB；288 = 0 dB */
@@ -44,6 +54,12 @@ interface LocalTone {
   odDriveDb?: number;
   odLevelDb?: number;
   comp?: string;
+  /** 压缩器 PEAK REDUCTION 旋钮位置 0…1（LA-2A：reg 8 = 50 − 40n，reg 11 = 5 + 10n）。不给 = 型号默认。 */
+  compPeak?: number;
+  /** 压缩器补偿增益（reg 13），dB。不给 = 型号默认。 */
+  compGainDb?: number;
+  /** 箱头面板音色旋钮相对型号 12 点的偏移（dB，±9）：TREBLE 68 / BASS 69 / MID 70 / PRESENCE 71。 */
+  eq?: { bass?: number; mid?: number; treble?: number; presence?: number };
   chorus?: string;
   delay?: string;
   reverb?: string;
@@ -129,52 +145,55 @@ function makePassthroughPreset(fwIndex: number, slot: number): LocalPreset {
 }
 
 const GROUPS: LocalGroup[] = [
-  /* ── 第 2 组：US CLEAN 85 + US CLEAN 2x12 ──
-     ★ 2026-11-16 第四次修版（用户：后两档失真度不够，提升两级 drive）：
-       RHYTHM / LEAD 的箱头驱动级 reg 79 各 +4（型号原值 0 → 4），
-       过载踏板 DRIVE 同步 +4 dB（14→18 / 20→24），GAIN +2，
-       VOL2 相应下压 1 dB 抵消。 */
+  /* ★★ 2026-11-30 v5（用户：重做「恢复默认音色」，且不能和「我的音色」重复）
+     恢复默认音色 = 1 组线材直通（上面的 A 组四档，不动）+ 下面三组。
+     这三组的型号（US TIGHT / BRIT PLEXI / US BASS 300）在「我的音色」里都不出现。
+     箱头、箱体都是 NAM / IR 拟合值；电平规则与「我的音色」相同：
+       清音档 2ND OD DRIVE 0、VOLUME 0 dB、MASTER −2；失真档用型号自带的 DRIVE / VOLUME / MASTER。
+     ⚠️ 改完这里要重新生成 factoryBank2026.ts：tools/gen_factory_bank.sh */
+  /* ── 第 2 组：US TIGHT 100（Mesa Badlander 三个通道）+ 4x12 US OVERSIZE —— ★ 2026-11-30 v8（用户）：与「我的音色」的 US CLEAN 组对换位置 ── */
   {
-    headKey: 'g06-us-clean',
-    cabKey: 'gc08-us-clean',
+    headKey: 'g01-us-tight',
+    cabKey: 'gc02-us-oversize',
     tones: [
-      { name: 'US CLEAN', gainDb: 3, volDb: -3, masterDb: -6, vol2Db: -1, boost: 0.1, gate: 0.20, comp: 'la2a', reverb: 'reverb-room', reverbMix: 10 },
-      { name: 'US CHORUS', gainDb: 3, volDb: -3, masterDb: -6, vol2Db: -1, boost: 0.1, gate: 0.20, comp: 'la2a', chorus: 'chorus-ce2', reverb: 'reverb-room', reverbMix: 12 },
-      { name: 'US RHYTHM', gainDb: 10, volDb: -4, masterDb: -7.5, vol2Db: -2, driveSteps: 4, boost: 0.35, gate: 0.24, comp: 'cs2', od: 'od10-g-od-05', odDriveDb: 18, odLevelDb: -3, reverb: 'reverb-room', reverbMix: 10 },
-      { name: 'US LEAD', gainDb: 12, volDb: -5, masterDb: -9, vol2Db: -3, driveSteps: 4, boost: 0.45, gate: 0.28, comp: 'cs2', od: 'od10-g-od-07', odDriveDb: 24, odLevelDb: -3, delay: 'delay-analog', reverb: 'reverb-hall', reverbMix: 14 },
+      { name: 'TIGHT CLEAN', headFit: 'g01-us-tight@clean', limGainDb: 2, boost: 0.3, gate: 0.20, comp: 'la2a', reverb: 'reverb-room', reverbMix: 10 },
+      { name: 'TIGHT CRUNCH', headFit: 'g01-us-tight@crunch', limGainDb: 0, boost: 0.3, gate: 0.22, reverb: 'reverb-room', reverbMix: 10 },
+      /* ★ 2026-11-30 v7：这两档照用户自己调的预设（截图读数）：
+           RHYTHM = 不开过载，激励 5 档 + LA-2A，BASS / TREBLE / PRESENCE 提、VOLUME −10；
+           LEAD   = 激励 3 档 + TS9（DRIVE 19 dB、LEVEL 开到顶），MID 挖 6 dB，延迟 + 弹簧混响。 */
+      { name: 'TIGHT RHYTHM', headFit: 'g01-us-tight@crush', volDb: -10, masterDb: -9.5, eq: { bass: 6, treble: 6, presence: 5 }, limGainDb: 0, boost: 0.5, gate: 0.90, comp: 'la2a', compPeak: 0.5, compGainDb: 6, reverb: 'reverb-spring', reverbMix: 12 },
+      { name: 'TIGHT LEAD', headFit: 'g01-us-tight@crush', eq: { bass: 6, mid: -6, treble: 6, presence: 5.5 }, limGainDb: 0, boost: 0.3, gate: 0.30, od: 'od10-g-od-01', odDriveDb: 19, odLevelDb: -0.5, delay: 'delay-analog', reverb: 'reverb-spring', reverbMix: 12 },
     ],
   },
-  /* ── 第 3 组：BRIT PLEXI 100 + BRIT TALL 4x12（马歇尔箱头/箱体）──
-     四档同为 CLEAN/CHORUS/RHYTHM/LEAD；Plexi 原值 79=12，RHYTHM +4、LEAD +6，
-     对齐 NAM 的 clip 工作点（gain 8 / drive 6，vol1 -4、vol2 -1）。 */
+  /* ── 第 3 组：BRIT PLEXI 100（Marshall 1959）+ 4x12 BRIT TALL ──
+     CLEAN / CRUNCH 是把 GAIN 关小得到的：2ND OD DRIVE 0、VOLUME 0 dB；RHYTHM / LEAD 用型号默认值。 */
   {
     headKey: 'g20-brit-plexi',
     cabKey: 'gc06-brit-tall',
     tones: [
-      { name: 'PLEXI CLEAN', gainDb: 2, volDb: -3, masterDb: -6, vol2Db: -1, boost: 0.1, gate: 0.20, comp: 'la2a', reverb: 'reverb-room', reverbMix: 10 },
-      { name: 'PLEXI CHORUS', gainDb: 2, volDb: -3, masterDb: -6, vol2Db: -1, boost: 0.1, gate: 0.20, comp: 'la2a', chorus: 'chorus-ce2', reverb: 'reverb-room', reverbMix: 12 },
-      { name: 'PLEXI RHYTHM', gainDb: 8, volDb: -4, masterDb: -8, vol2Db: -2, driveSteps: 4, boost: 0.35, gate: 0.24, comp: 'cs2', od: 'od10-g-od-06', odDriveDb: 16, odLevelDb: -3, reverb: 'reverb-room', reverbMix: 10 },
-      { name: 'PLEXI LEAD', gainDb: 12, volDb: -5, masterDb: -10, vol2Db: -3, driveSteps: 6, boost: 0.45, gate: 0.28, comp: 'cs2', od: 'od10-g-od-01', odDriveDb: 22, odLevelDb: -3, delay: 'delay-digital', reverb: 'reverb-hall', reverbMix: 14 },
+      { name: 'PLEXI CLEAN', gainDb: 10, volDb: -10, driveDb: 0, vol2Db: 0, masterDb: -2, limGainDb: 0, boost: 0.3, gate: 0.20, comp: 'la2a', reverb: 'reverb-room', reverbMix: 10 },
+      { name: 'PLEXI CRUNCH', gainDb: 34, volDb: -24, driveDb: 0, vol2Db: 0, masterDb: -4, limGainDb: 0, boost: 0.5, gate: 0.40, reverb: 'reverb-room', reverbMix: 10 },
+      { name: 'PLEXI RHYTHM', limGainDb: 0, boost: 0.5, gate: 0.90, comp: 'la2a', compPeak: 0.5, compGainDb: 6, reverb: 'reverb-room', reverbMix: 10 },
+      { name: 'PLEXI LEAD', limGainDb: 0, boost: 0.3, gate: 0.30, od: 'od10-g-od-03', odDriveDb: 19, odLevelDb: -0.5, delay: 'delay-digital', reverb: 'reverb-hall', reverbMix: 14 },
     ],
   },
-  /* ── 第 4 组：US BASS 300 + US BASS 8x10 ──
-     ★ 2026-11-16 第三次修版（用户）：前两档保持 CLEAN，后两档可以加过载踏板，
-       但 **DRIVE 不超过 5 dB** —— BRIGHT 3 dB（SANSAMP），DRIVE 5 dB（B7K）。 */
+  /* ── 第 4 组：US BASS 300（Ampeg SVT-CL）+ 8x10 US BASS ──
+     清音箱头，四档都用型号默认电平；后两档的过载 DRIVE 不超过 5 dB（用户 2026-11-16 定）。 */
   {
     headKey: 'b01-us-bass',
     cabKey: 'bc01-us-bass',
     tones: [
-      { name: 'BASS CLEAN', gainDb: 2, volDb: -3, masterDb: -6, vol2Db: -1, boost: 0.1, gate: 0.20, comp: 'bassist' },
-      { name: 'BASS ROUND', gainDb: 4, volDb: -3, masterDb: -7.5, vol2Db: -1, boost: 0.15, gate: 0.22, comp: 'bassist' },
-      { name: 'BASS BRIGHT', gainDb: 6, volDb: -4, masterDb: -9, vol2Db: -2, boost: 0.2, gate: 0.26, comp: 'bassist', od: 'od10-b-od-01', odDriveDb: 3, odLevelDb: -2, reverb: 'reverb-room', reverbMix: 6 },
-      { name: 'BASS DRIVE', gainDb: 8, volDb: -5, masterDb: -9, vol2Db: -2, boost: 0.25, gate: 0.30, comp: 'bassist', od: 'od10-b-od-02', odDriveDb: 5, odLevelDb: -2, reverb: 'reverb-room', reverbMix: 6 },
+      { name: 'BASS CLEAN', limGainDb: 0, boost: 0.3, gate: 0.20, comp: 'bassist' },
+      { name: 'BASS ROUND', gainDb: 14, limGainDb: 0, boost: 0.3, gate: 0.22, comp: 'bassist' },
+      { name: 'BASS BRIGHT', limGainDb: 0, boost: 0.3, gate: 0.26, comp: 'bassist', od: 'od10-b-od-01', odDriveDb: 3, odLevelDb: -10, reverb: 'reverb-room', reverbMix: 6 },
+      { name: 'BASS DRIVE', limGainDb: 0, boost: 0.3, gate: 0.30, comp: 'bassist', od: 'od10-b-od-02', odDriveDb: 5, odLevelDb: -8, reverb: 'reverb-room', reverbMix: 6 },
     ],
   },
 ];
 
 const CHORUS_SAFE: Record<number, number> = { 216: 20, 217: 4, 218: 5, 219: 2, 220: 2 };
 const DELAY_SAFE: Record<number, number> = { 222: 33, 223: 230 };
-const REVERB_SAFE: Record<number, number> = { 225: 5, 226: 12, 227: 70, 228: 95, 229: 0 };
+const REVERB_SAFE: Record<number, number> = { 225: 5, 226: 12, 227: 106, 228: 95, 229: 0 };   // 227 与 reverb-room 新值一致
 const CAB_FIXED: Record<number, number> = { 253: 0, 254: 47, 255: 1, 256: 150, 257: 40, 258: 12, 259: 0 };
 
 function cabRegs(cabKey: string): Record<number, number> {
@@ -204,23 +223,48 @@ function makePreset(group: LocalGroup, tone: LocalTone, slot: number, savedAt: n
     253: 0,
   };
   const lim = head.gainLimit;
-  registers[64] = Math.max(0, Math.min(lim * 2, Math.round(tone.gainDb * 2)));
-  registers[66] = Math.max(166, Math.min(288, Math.round(288 + tone.volDb * 4)));
-  registers[239] = Math.max(100, Math.min(500, Math.round(500 + tone.masterDb * 10)));
+  /* ★ 2026-11-30：有通道拟合时，箱头 59–98 整组用拟合值（含 GAIN / VOL1 / DRIVE / VOL2）。 */
+  const fit = tone.headFit ? HEAD_CHANNEL_FITS[tone.headFit] : undefined;
+  if (fit) Object.assign(registers, fit.regs);
+  if (tone.gainDb !== undefined) registers[64] = Math.max(0, Math.min(92, Math.round(tone.gainDb * 2)));
+  if (tone.volDb !== undefined) registers[66] = Math.max(166, Math.min(288, Math.round(288 + tone.volDb * 4)));
+  registers[239] = tone.masterDb !== undefined
+    ? Math.max(100, Math.min(500, Math.round(500 + tone.masterDb * 10)))
+    : (fit?.masterReg ?? head.baseRegs[239] ?? 500);
+  /* 限幅器（只对给了 limGainDb 的档 —— 即「我的音色」；出厂冻结库不动）：
+     启动 0.1 ms、拐点 6 dB（原 0.2 ms / 12 dB），补偿增益按档位给 */
+  if (tone.limGainDb !== undefined) {
+    registers[255] = 0;
+    registers[258] = 6;
+    registers[259] = Math.max(0, Math.min(12, Math.round(tone.limGainDb)));
+  }
   /* ★ 2026-11-16：箱头有**两级 DRIVE / 两级 VOLUME** —— DRIVE(79) 与 VOL2(81)
      以前一直沿用型号原值，导致"失真度不够 / 后级音量跟不上"。
      现在按档位显式设置：DRIVE 在型号原值上 +0/2/4/6，VOL2 直接给 dB。 */
-  if (tone.driveSteps) {
+  if (tone.driveDb !== undefined) {
+    registers[79] = Math.max(0, Math.min(92, Math.round(tone.driveDb * 2)));
+  } else if (tone.driveSteps) {
     registers[79] = Math.max(0, Math.min(46, (head.baseRegs[79] ?? 0) + tone.driveSteps));
   }
   if (tone.vol2Db !== undefined) {
-    registers[81] = Math.max(248, Math.min(288, Math.round(288 + tone.vol2Db * 4)));
+    /* ★ 2026-11-30：VOL2 下限从 −10 dB 放到 −24 dB —— 它要给 N8 + 箱体的峰值增益留余量（协议允许到 −72）。 */
+    registers[81] = Math.max(192, Math.min(288, Math.round(288 + tone.vol2Db * 4)));
+  }
+
+  if (tone.eq) {
+    const EQ_ADDR = { treble: 68, bass: 69, mid: 70, presence: 71 } as const;
+    for (const k of Object.keys(EQ_ADDR) as Array<keyof typeof EQ_ADDR>) {
+      const d = tone.eq[k];
+      const base = registers[EQ_ADDR[k]];
+      if (d && typeof base === 'number') registers[EQ_ADDR[k]] = peqAdjustGain(base, Math.max(-9, Math.min(9, d)));
+    }
   }
 
   if (od) {
     Object.assign(registers, od.baseRegs);
     registers[42] = 0;
     registers[49] = Math.max(0, Math.min(92, Math.round((tone.odDriveDb ?? (od.baseRegs[49] ?? 40) / 2) * 2)));
+    /* ★ 2026-11-30 v7：LEVEL 只用旋钮能到的范围（−10…0 dB = reg 248…288），否则 UI 显示不出来 */
     registers[51] = Math.max(248, Math.min(288, Math.round(288 + (tone.odLevelDb ?? -3) * 4)));
   } else {
     registers[42] = 1;
@@ -229,6 +273,12 @@ function makePreset(group: LocalGroup, tone: LocalTone, slot: number, savedAt: n
   if (comp) {
     Object.assign(registers, comp.regs);
     registers[7] = 0;
+    if (tone.compPeak !== undefined) {
+      const n = Math.max(0, Math.min(1, tone.compPeak));
+      registers[8] = Math.round(50 - 40 * n);
+      registers[11] = Math.round(5 + 10 * n);
+    }
+    if (tone.compGainDb !== undefined) registers[13] = Math.max(0, Math.min(12, Math.round(tone.compGainDb)));
   } else {
     registers[7] = 1;
   }
@@ -321,48 +371,55 @@ export function buildLocalBank2026Seeds(): LocalPreset[] {
    这里的新音色只影响 App 库显示/保存，不影响「恢复出厂音色」按钮。
    ═══════════════════════════════════════════════════════════════════ */
 const MY_GROUPS: LocalGroup[] = [
-  /* 新 1 组：US TIGHT 100 + 4x12 US OVERSIZE —— 美式高增益（现代） */
+  /* ★★ 2026-11-30 v5：四组的箱头、箱体全部是 NAM / IR 拟合值，电平按用户规则走：
+       · 清音档：2ND OD（第二级）DRIVE 0、VOLUME 0 dB，余量放在 VOL1；MASTER −2 dB。
+       · 失真档：VOLUME 只跟着 DRIVE 一起动（型号 / 通道自带），MASTER −4…−8 dB（型号 / 通道自带）。
+     所以大多数档不再写 gain / vol / drive / master —— 直接用型号或通道的默认值。
+     激励器统一 3 档；限幅器补偿增益（limGainDb）只用来把清音档的响度往失真档靠。 */
+  /* 1 组：US CLEAN 85（Fender Twin 两个通道）+ 2x12 US CLEAN —— ★ 2026-11-30 v8（用户）：与出厂默认的 US TIGHT 组对换位置 */
   {
-    headKey: 'g01-us-tight',
-    cabKey: 'gc02-us-oversize',
+    headKey: 'g06-us-clean',
+    cabKey: 'gc08-us-clean',
     tones: [
-      { name: 'TIGHT CLEAN', gainDb: 3, volDb: -3, masterDb: -6, vol2Db: -1, boost: 0.1, gate: 0.20, comp: 'la2a', reverb: 'reverb-room', reverbMix: 10 },
-      { name: 'TIGHT CRUNCH', gainDb: 7, volDb: -4, masterDb: -7, vol2Db: -2, boost: 0.25, gate: 0.22, comp: 'cs2', od: 'od10-g-od-03', odDriveDb: 12, odLevelDb: -3, reverb: 'reverb-room', reverbMix: 10 },
-      { name: 'TIGHT RHYTHM', gainDb: 10, volDb: -4, masterDb: -8, vol2Db: -2, driveSteps: 4, boost: 0.35, gate: 0.24, comp: 'cs2', od: 'od10-g-od-05', odDriveDb: 18, odLevelDb: -3, reverb: 'reverb-room', reverbMix: 10 },
-      { name: 'TIGHT LEAD', gainDb: 12, volDb: -5, masterDb: -10, vol2Db: -3, driveSteps: 6, boost: 0.45, gate: 0.28, comp: 'cs2', od: 'od10-g-od-07', odDriveDb: 24, odLevelDb: -3, delay: 'delay-analog', reverb: 'reverb-hall', reverbMix: 14 },
+      { name: 'US CLEAN', headFit: 'g06-us-clean@norm', limGainDb: 4, boost: 0.3, gate: 0.20, comp: 'la2a', reverb: 'reverb-room', reverbMix: 10 },
+      { name: 'US CHORUS', headFit: 'g06-us-clean@vibrato', limGainDb: 4, boost: 0.3, gate: 0.20, comp: 'la2a', chorus: 'chorus-ce2', reverb: 'reverb-room', reverbMix: 12 },
+      { name: 'US CRUNCH', headFit: 'g06-us-clean@norm', volDb: -9, masterDb: -2, limGainDb: 2, boost: 0.5, gate: 0.40, od: 'od10-g-od-02', odDriveDb: 30, odLevelDb: -10, reverb: 'reverb-room', reverbMix: 10 },
+      { name: 'US LEAD', headFit: 'g06-us-clean@norm', volDb: -9, masterDb: -2, limGainDb: 0, boost: 0.5, gate: 0.50, od: 'od10-g-od-01', odDriveDb: 40, odLevelDb: -10, delay: 'delay-analog', reverb: 'reverb-hall', reverbMix: 14 },
     ],
   },
-  /* 新 2 组：BRIT CHIME 30 + 2x12 BRIT CHIME —— 英式清音（Vox 系） */
+  /* 2 组：BRIT CHIME 30（Vox AC30 Top Boost）+ 2x12 BRIT BLUE —— 清音箱头：2ND OD DRIVE 0、VOLUME 0 dB、MASTER −2。
+     CLEAN / CHORUS 把 GAIN 关小 12 dB（少一点破音），CRUNCH / LEAD 用型号默认 GAIN。 */
   {
     headKey: 'g04-brit-chime',
-    cabKey: 'gc05-brit-chime',
+    cabKey: 'gc14-brit-blue',
     tones: [
-      { name: 'CHIME CLEAN', gainDb: 2, volDb: -3, masterDb: -6, vol2Db: -1, boost: 0.1, gate: 0.20, comp: 'la2a', chorus: 'chorus-ce2', reverb: 'reverb-room', reverbMix: 12 },
-      { name: 'CHIME TWANG', gainDb: 3, volDb: -3, masterDb: -6, vol2Db: -1, boost: 0.12, gate: 0.20, comp: 'la2a', chorus: 'chorus-ce2', delay: 'delay-analog', reverb: 'reverb-room', reverbMix: 12 },
-      { name: 'CHIME CRUNCH', gainDb: 7, volDb: -4, masterDb: -7.5, vol2Db: -2, driveSteps: 3, boost: 0.28, gate: 0.24, comp: 'cs2', od: 'od10-g-od-02', odDriveDb: 14, odLevelDb: -3, reverb: 'reverb-room', reverbMix: 10 },
-      { name: 'CHIME SOLO', gainDb: 9, volDb: -5, masterDb: -9, vol2Db: -3, driveSteps: 4, boost: 0.4, gate: 0.26, comp: 'cs2', od: 'od10-g-od-04', odDriveDb: 20, odLevelDb: -3, delay: 'delay-analog', reverb: 'reverb-hall', reverbMix: 14 },
+      { name: 'CHIME CLEAN', gainDb: 28, volDb: -13, limGainDb: 2, boost: 0.3, gate: 0.20, comp: 'la2a', reverb: 'reverb-room', reverbMix: 10 },
+      { name: 'CHIME CHORUS', gainDb: 28, volDb: -13, limGainDb: 2, boost: 0.3, gate: 0.20, comp: 'la2a', chorus: 'chorus-ce1', reverb: 'reverb-room', reverbMix: 12 },
+      { name: 'CHIME CRUNCH', limGainDb: 0, boost: 0.5, gate: 0.40, comp: 'la2a', compPeak: 0.5, compGainDb: 6, reverb: 'reverb-room', reverbMix: 10 },
+      { name: 'CHIME LEAD', limGainDb: 0, boost: 0.5, gate: 0.40, od: 'od10-g-od-01', odDriveDb: 24, odLevelDb: -0.5, delay: 'delay-analog', reverb: 'reverb-hall', reverbMix: 14 },
     ],
   },
-  /* 新 3 组：GER PUNCH 20 + 4x12 GER XXL —— 德系中频 */
+  /* 3 组：GER PUNCH 20（ENGL Ironball）+ 4x12 GER XXL。
+     CLEAN / EDGE 是把 GAIN 关小得到的清音档 → 按清音规则：DRIVE 0、VOLUME 0 dB、MASTER −2。 */
   {
     headKey: 'g15-ger-punch',
     cabKey: 'gc12-ger-xxl',
     tones: [
-      { name: 'PUNCH CLEAN', gainDb: 3, volDb: -3, masterDb: -6, vol2Db: -1, boost: 0.1, gate: 0.20, comp: 'la2a', reverb: 'reverb-room', reverbMix: 10 },
-      { name: 'PUNCH EDGE', gainDb: 5, volDb: -3, masterDb: -6.5, vol2Db: -1, boost: 0.18, gate: 0.22, comp: 'cs2', chorus: 'chorus-ce2', reverb: 'reverb-room', reverbMix: 11 },
-      { name: 'PUNCH RHYTHM', gainDb: 9, volDb: -4, masterDb: -8, vol2Db: -2, driveSteps: 4, boost: 0.32, gate: 0.24, comp: 'cs2', od: 'od10-g-od-06', odDriveDb: 16, odLevelDb: -3, reverb: 'reverb-room', reverbMix: 10 },
-      { name: 'PUNCH LEAD', gainDb: 11, volDb: -5, masterDb: -9.5, vol2Db: -3, driveSteps: 5, boost: 0.44, gate: 0.28, comp: 'cs2', od: 'od10-g-od-01', odDriveDb: 22, odLevelDb: -3, delay: 'delay-digital', reverb: 'reverb-hall', reverbMix: 14 },
+      { name: 'PUNCH CLEAN', eq: { bass: 9, treble: 6, presence: 6 }, gainDb: 12, volDb: -14, driveDb: 0, vol2Db: 0, masterDb: -2, limGainDb: 0, boost: 0.3, gate: 0.20, comp: 'la2a', reverb: 'reverb-room', reverbMix: 10 },
+      { name: 'PUNCH EDGE', eq: { bass: 7, treble: 4, presence: 4 }, gainDb: 24, volDb: -19, driveDb: 0, vol2Db: 0, masterDb: -2, limGainDb: 0, boost: 0.3, gate: 0.22, comp: 'cs2', chorus: 'chorus-ce2', reverb: 'reverb-room', reverbMix: 11 },
+      { name: 'PUNCH RHYTHM', limGainDb: 0, boost: 0.5, gate: 0.90, comp: 'la2a', compPeak: 0.5, compGainDb: 6, reverb: 'reverb-room', reverbMix: 10 },
+      { name: 'PUNCH LEAD', limGainDb: 2, boost: 0.3, gate: 0.30, od: 'od10-g-od-06', odDriveDb: 19, odLevelDb: -0.5, delay: 'delay-digital', reverb: 'reverb-hall', reverbMix: 14 },
     ],
   },
-  /* 新 4 组：US BASS 1200 + 4x10 US BASS —— 贝斯（现代大功率） */
+  /* 4 组：US BASS 1200（Ampeg SVT-4 PRO）+ 4x10 US BASS —— 清音箱头，四档都用型号默认电平 */
   {
     headKey: 'b02-us-bass',
     cabKey: 'bc02-us-bass',
     tones: [
-      { name: 'BASS 1200 CLEAN', gainDb: 2, volDb: -3, masterDb: -6, vol2Db: -1, boost: 0.1, gate: 0.20, comp: 'bassist' },
-      { name: 'BASS 1200 ROUND', gainDb: 4, volDb: -3, masterDb: -7.5, vol2Db: -1, boost: 0.15, gate: 0.22, comp: 'bassist' },
-      { name: 'BASS 1200 BRIGHT', gainDb: 6, volDb: -4, masterDb: -9, vol2Db: -2, boost: 0.2, gate: 0.26, comp: 'bassist', od: 'od10-b-od-01', odDriveDb: 3, odLevelDb: -2, reverb: 'reverb-room', reverbMix: 6 },
-      { name: 'BASS 1200 DRIVE', gainDb: 8, volDb: -5, masterDb: -9, vol2Db: -2, boost: 0.25, gate: 0.30, comp: 'bassist', od: 'od10-b-od-02', odDriveDb: 5, odLevelDb: -2, reverb: 'reverb-room', reverbMix: 6 },
+      { name: 'BASS 1200 CLEAN', limGainDb: 0, boost: 0.3, gate: 0.20, comp: 'bassist' },
+      { name: 'BASS 1200 ROUND', limGainDb: 0, boost: 0.3, gate: 0.22, comp: 'bassist', chorus: 'chorus-ce2' },
+      { name: 'BASS 1200 BRIGHT', limGainDb: 0, boost: 0.3, gate: 0.26, comp: 'bassist', od: 'od10-b-od-01', odDriveDb: 6, odLevelDb: -10, reverb: 'reverb-room', reverbMix: 6 },
+      { name: 'BASS 1200 DRIVE', limGainDb: 0, boost: 0.3, gate: 0.30, comp: 'bassist', od: 'od10-b-od-02', odDriveDb: 20, odLevelDb: -8, reverb: 'reverb-room', reverbMix: 6 },
     ],
   },
 ];

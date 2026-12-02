@@ -2,6 +2,12 @@
 // 10 final OD models, A only. PRE: Obsidian-backed HPF/LowShelf/LPF/Peak
 // for TS/SD/Timmy/Klon/OCD; structurally normalized HPF/LPF for the other 5.
 // BLEND removed. B7K MID = POST B2 / register 54.
+// ★ 2026-11-30 (hand-patched after generation): post-clip low boosts trimmed —
+//   OCD reg53 low shelf +12 → +6 dB, LIGHTSPEED reg53 +9.6 → +5 dB, SANSAMP reg54 118 Hz peak +11.8 → +8 dB.
+//   They stacked on top of the amp/cab low bump. Re-running gen_od10_final.py will undo this.
+
+// ★ 2026-11-30 v4 pilot: PRE EQ (44-47), DRIVE (49), DC OFFSET (50) and POST EQ (53-56) of all 10 models re-fitted
+//   in the offline DSP simulator against NAM captures of the real pedals (tools/apply_fits.py). VOLUME (51) unchanged.
 
 export type Od10Category = 'guitar' | 'bass';
 export type Od10Variant = 'A';
@@ -19,90 +25,90 @@ export const OD10_MODELS: Od10Spec[] = [
     key: "od10-g-od-01", code: "G-OD-01", name: "TS9", display: "TS9", category: "guitar",
     group: "TS SERIES", variant: "A", aliases: ["od10-g-od-01", "G-OD-01", "TS9", "TS808", "TS-808", "Ibanez TS9"],
     knobs: ["DRIVE", "TONE", "LEVEL"],
-    defaults: {"DRIVE": 0.771739, "TONE": 0.7, "LEVEL": 0.7},
+    defaults: {"DRIVE": 0.782609, "TONE": 0.7, "LEVEL": 0.7},
     eqRegs: {"TONE": 56},
-    baseRegs: { 42: 0, 43: 0, 44: 1353155190, 45: 2164549081, 46: 1353156919, 47: 1359468128, 48: 0, 49: 71, 50: 50, 51: 276, 52: 0, 53: 2970079849, 54: 1348994280, 55: 1356281456, 56: 553720034 },
+    baseRegs: { 42: 0, 43: 0, 44: 1359447358, 45: 1359447073, 46: 1353180768, 47: 1359448799, 48: 0, 49: 72, 50: 53, 51: 276, 52: 0, 53: 1359479617, 54: 1353196768, 55: 1353193248, 56: 1359292434 },
     descZh: "中频推进的经典过载；适合 Blues、Rock 和作为高增益前的推子。", descEn: "Classic mid-forward overdrive; blues, rock and boosting high-gain amps.", preSource: "obsidian",
   },
   {
     key: "od10-g-od-02", code: "G-OD-02", name: "BD-2", display: "BD-2", category: "guitar",
     group: "TRANSPARENT", variant: "A", aliases: ["od10-g-od-02", "G-OD-02", "BD-2", "Boss BD-2", "Blues Driver"],
     knobs: ["GAIN", "TONE", "LEVEL"],
-    defaults: {"GAIN": 0.5, "TONE": 0.5, "LEVEL": 0.5},
+    defaults: {"GAIN": 0.326087, "TONE": 0.5, "LEVEL": 0.5},
     eqRegs: {"TONE": 56},
-    baseRegs: { 42: 0, 43: 0, 44: 1359446550, 45: 1353176288, 46: 1353156480, 47: 1359448399, 48: 0, 49: 46, 50: 50, 51: 268, 52: 0, 53: 1353302808, 54: 3238462561, 55: 1359415168, 56: 3238459354 },
+    baseRegs: { 42: 0, 43: 0, 44: 1359447366, 45: 1359471649, 46: 1353152096, 47: 1359448799, 48: 0, 49: 30, 50: 70, 51: 268, 52: 0, 53: 1359545369, 54: 1353155808, 55: 1353152288, 56: 1359398802 },
     descZh: "动态开放的 Blues 过载；适合低增益 Crunch 与响应型演奏。", descEn: "Dynamic, open blues overdrive; low-gain crunch and touch-sensitive playing.", preSource: "struct",
   },
   {
     key: "od10-g-od-03", code: "G-OD-03", name: "KLON", display: "KLON", category: "guitar",
     group: "LIGHT OD", variant: "A", aliases: ["od10-g-od-03", "G-OD-03", "KLON", "Klon Centaur", "Centaur"],
     knobs: ["GAIN", "TREBLE", "OUTPUT"],
-    defaults: {"GAIN": 0.5, "TREBLE": 0.5, "OUTPUT": 0.5},
+    defaults: {"GAIN": 0.000000, "TREBLE": 0.5, "OUTPUT": 0.5},
     eqRegs: {"TREBLE": 56},
-    baseRegs: { 42: 0, 43: 0, 44: 1353154742, 45: 2164773649, 46: 1353157455, 47: 1359480416, 48: 0, 49: 46, 50: 60, 51: 268, 52: 0, 53: 17241121, 54: 1346831848, 55: 1342707560, 56: 1359288826 },
+    baseRegs: { 42: 0, 43: 0, 44: 1359447310, 45: 1359447073, 46: 1353127520, 47: 1359448343, 48: 0, 49: 0, 50: 50, 51: 268, 52: 0, 53: 1359664033, 54: 1353131232, 55: 1353103136, 56: 1359398906 },
     descZh: "透明中频与高频光泽；适合 Always-on 推子或叠加。", descEn: "Transparent mids and top-end gloss; always-on boost or stacking.", preSource: "obsidian",
   },
   {
     key: "od10-g-od-04", code: "G-OD-04", name: "OCD", display: "OCD", category: "guitar",
     group: "HEAVY OD", variant: "A", aliases: ["od10-g-od-04", "G-OD-04", "OCD", "Fulltone OCD"],
     knobs: ["DRIVE", "TONE", "VOLUME"],
-    defaults: {"DRIVE": 0.5, "TONE": 0.5, "VOLUME": 0.5},
+    defaults: {"DRIVE": 0.347826, "TONE": 0.5, "VOLUME": 0.5},
     eqRegs: {"TONE": 56},
-    baseRegs: { 42: 0, 43: 0, 44: 1353155030, 45: 1359488800, 46: 1359489264, 47: 1353157191, 48: 0, 49: 46, 50: 60, 51: 268, 52: 0, 53: 1359692521, 54: 1344848808, 55: 1342658512, 56: 956463594 },
+    baseRegs: { 42: 0, 43: 0, 44: 1359447286, 45: 1359447073, 46: 1353180768, 47: 1359448711, 48: 0, 49: 32, 50: 80, 51: 268, 52: 0, 53: 1359598561, 54: 1353196768, 55: 1353189152, 56: 1359263978 },
     descZh: "高动态 MOSFET 过载；从 Crunch 到高增益都保持颗粒。", descEn: "High-dynamics MOSFET overdrive; keeps texture from crunch to high gain.", preSource: "obsidian",
   },
   {
     key: "od10-g-od-05", code: "G-OD-05", name: "MORNING GLORY", display: "MORNING GLORY", category: "guitar",
     group: "TRANSPARENT", variant: "A", aliases: ["od10-g-od-05", "G-OD-05", "MORNING GLORY", "JHS Morning Glory"],
     knobs: ["DRIVE", "TONE", "VOLUME"],
-    defaults: {"DRIVE": 0.402174, "TONE": 0.8, "VOLUME": 0.5},
+    defaults: {"DRIVE": 0.326087, "TONE": 0.8, "VOLUME": 0.5},
     eqRegs: {"TONE": 56},
-    baseRegs: { 42: 0, 43: 0, 44: 1359446030, 45: 1353156192, 46: 1353156480, 47: 1359448807, 48: 0, 49: 37, 50: 50, 51: 268, 52: 0, 53: 17310049, 54: 1342682160, 55: 1351071424, 56: 687966538 },
+    baseRegs: { 42: 0, 43: 0, 44: 1359447422, 45: 1359447073, 46: 1353156192, 47: 1359448799, 48: 0, 49: 30, 50: 70, 51: 268, 52: 0, 53: 1359659881, 54: 1353147616, 55: 1353152288, 56: 1359399226 },
     descZh: "低增益透明过载；保留拨弦动态，适合 Indie/Blues。", descEn: "Low-gain transparent overdrive; preserves picking dynamics for indie and blues.", preSource: "struct",
   },
   {
     key: "od10-g-od-06", code: "G-OD-06", name: "SD-1", display: "SD-1", category: "guitar",
     group: "TS SERIES", variant: "A", aliases: ["od10-g-od-06", "G-OD-06", "SD-1", "Boss SD-1", "Super OverDrive"],
     knobs: ["DRIVE", "TONE", "LEVEL"],
-    defaults: {"DRIVE": 0.771739, "TONE": 1.0, "LEVEL": 0.5},
+    defaults: {"DRIVE": 0.608696, "TONE": 1.0, "LEVEL": 0.5},
     eqRegs: {"TONE": 56},
-    baseRegs: { 42: 0, 43: 0, 44: 1353155190, 45: 2164631089, 46: 1357411936, 47: 1353156999, 48: 0, 49: 71, 50: 68, 51: 268, 52: 0, 53: 2433085889, 54: 1342751768, 55: 1353098872, 56: 16939250 },
+    baseRegs: { 42: 0, 43: 0, 44: 1359447454, 45: 1359442977, 46: 1353168480, 47: 1359448799, 48: 0, 49: 56, 50: 90, 51: 268, 52: 0, 53: 1359475753, 54: 1353204960, 55: 1353185056, 56: 1359206410 },
     descZh: "紧凑中频与咬字；适合 Rock/Metal 节奏与推子。", descEn: "Tight mids and bite; rock/metal rhythm and boosting.", preSource: "obsidian",
   },
   {
     key: "od10-g-od-07", code: "G-OD-07", name: "TIMMY", display: "TIMMY", category: "guitar",
     group: "TRANSPARENT", variant: "A", aliases: ["od10-g-od-07", "G-OD-07", "TIMMY", "MXR Timmy"],
     knobs: ["GAIN", "BASS", "TREBLE", "VOLUME"],
-    defaults: {"GAIN": 0.695652, "BASS": 0.8, "TREBLE": 1.0, "VOLUME": 0.6},
+    defaults: {"GAIN": 0.369565, "BASS": 0.8, "TREBLE": 1.0, "VOLUME": 0.6},
     eqRegs: {"BASS": 53, "TREBLE": 55},
-    baseRegs: { 42: 0, 43: 0, 44: 1353154870, 45: 1359446689, 46: 1353157111, 47: 1359468296, 48: 0, 49: 64, 50: 50, 51: 272, 52: 0, 53: 956768697, 54: 1342670224, 55: 688282034, 56: 1351096808 },
+    baseRegs: { 42: 0, 43: 0, 44: 1359446878, 45: 1359447073, 46: 1353156192, 47: 1359448799, 48: 0, 49: 34, 50: 53, 51: 272, 52: 0, 53: 1359545201, 54: 1353164000, 55: 1359321282, 56: 1353197344 },
     descZh: "四旋钮透明过载，独立低/高架；适合平台化与精细塑形。", descEn: "Four-knob transparent overdrive with independent low/high shelves; pedal-platform shaping.", preSource: "obsidian",
   },
   {
     key: "od10-g-od-08", code: "G-OD-08", name: "LIGHTSPEED", display: "LIGHTSPEED", category: "guitar",
     group: "LIGHT OD", variant: "A", aliases: ["od10-g-od-08", "G-OD-08", "LIGHTSPEED", "Greer Lightspeed"],
     knobs: ["DRIVE", "TONE", "LEVEL"],
-    defaults: {"DRIVE": 0.5, "TONE": 0.5, "LEVEL": 0.5},
+    defaults: {"DRIVE": 0.271739, "TONE": 0.5, "LEVEL": 0.5},
     eqRegs: {"TONE": 56},
-    baseRegs: { 42: 0, 43: 0, 44: 1359446550, 45: 1353176288, 46: 1353156480, 47: 1359448399, 48: 0, 49: 46, 50: 50, 51: 268, 52: 0, 53: 822772585, 54: 1353184200, 55: 1342581096, 56: 1359116842 },
+    baseRegs: { 42: 0, 43: 0, 44: 1359447398, 45: 1359442977, 46: 1353156192, 47: 1359448807, 48: 0, 49: 25, 50: 60, 51: 268, 52: 0, 53: 1359680425, 54: 1353098464, 55: 1353103136, 56: 1359255754 },
     descZh: "极低增益透明过载；突出触弦细节与动态。", descEn: "Very low-gain transparent overdrive; touch detail and dynamics.", preSource: "struct",
   },
   {
     key: "od10-b-od-01", code: "B-OD-01", name: "SANSAMP", display: "SANSAMP", category: "bass",
     group: "BASS PRE", variant: "A", aliases: ["od10-b-od-01", "B-OD-01", "SANSAMP", "Tech21 SansAmp", "Bass Driver DI"],
     knobs: ["DRIVE", "BASS", "TREBLE", "LEVEL"],
-    defaults: {"DRIVE": 0.695652, "BASS": 0.5, "TREBLE": 0.5, "LEVEL": 0.5},
+    defaults: {"DRIVE": 0.391304, "BASS": 0.5, "TREBLE": 0.5, "LEVEL": 0.5},
     eqRegs: {"BASS": 53, "TREBLE": 56},
-    baseRegs: { 42: 0, 43: 0, 44: 1359446198, 45: 1353156192, 46: 1353156480, 47: 1359448807, 48: 0, 49: 64, 50: 50, 51: 268, 52: 0, 53: 3238302001, 54: 1349202664, 55: 1358534648, 56: 2298693906 },
+    baseRegs: { 42: 0, 43: 0, 44: 1359446870, 45: 1359447073, 46: 1353045600, 47: 1359448791, 48: 0, 49: 36, 50: 53, 51: 268, 52: 0, 53: 1359680617, 54: 1352926432, 55: 1353062176, 56: 1359689610 },
     descZh: "贝斯前级 DI 风格；Drive/Bass/Treble/Level，取消 BLEND。", descEn: "Bass DI preamp voice; drive, bass, treble and level; BLEND removed.", preSource: "struct",
   },
   {
     key: "od10-b-od-02", code: "B-OD-02", name: "B7K", display: "B7K", category: "bass",
     group: "BASS OD", variant: "A", aliases: ["od10-b-od-02", "B-OD-02", "B7K", "Darkglass B7K", "B7K Ultra", "B&F NAM Darkglass B7K Ultra/B7K Ultra"],
     knobs: ["DRIVE", "BASS", "MID", "TREBLE", "LEVEL"],
-    defaults: {"DRIVE": 0.695652, "BASS": 0.5, "MID": 0.5, "TREBLE": 0.5, "LEVEL": 0.5},
+    defaults: {"DRIVE": 0.760870, "BASS": 0.5, "MID": 0.5, "TREBLE": 0.5, "LEVEL": 0.5},
     eqRegs: {"BASS": 53, "MID": 54, "TREBLE": 55},
-    baseRegs: { 42: 0, 43: 0, 44: 1359446198, 45: 1353156192, 46: 1353156480, 47: 1359448807, 48: 0, 49: 64, 50: 50, 51: 268, 52: 0, 53: 3238572641, 54: 1352229672, 55: 3238127858, 56: 1342917232 },
+    baseRegs: { 42: 0, 43: 0, 44: 1359447486, 45: 1359430689, 46: 1353184864, 47: 1359448799, 48: 0, 49: 70, 50: 90, 51: 268, 52: 0, 53: 1359692881, 54: 1352914144, 55: 1359341994, 56: 1353160480 },
     descZh: "现代贝斯高增益；取消 BLEND，MID 使用 POST B2 低中频段。", descEn: "Modern bass high-gain; BLEND removed, MID uses POST B2 low-mid band.", preSource: "struct",
   },
 ];

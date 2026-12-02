@@ -55,17 +55,19 @@ export const DELAY_BYPASS_ADDR = 221;
    Plate   10ms/2.19s/HPF 61Hz/LPF 8.3k/MIX25
    Room     5ms/0.75s/HPF 74Hz/LPF 6.2k/MIX20
    Ambient 50ms/4.69s/HPF 34Hz/LPF 3.2k/MIX40 */
+/* ★ 2026-11-30：5 个预设的 HPF（reg 227）统一上提到 100–180 Hz（原 34–90 Hz）。
+   箱头 + 箱体在 80–150 Hz 本来就有隆起，混响尾音再带着这段会糊；上面注释里的 HPF 数值是旧值。 */
 export const REVERB_PRESETS: FxPreset[] = [
   { key:"reverb-spring", name:"Spring", desc:"Spring · forward mids",
-    regs:{ 225:20, 226:20, 227:80, 228:90, 229:30 } },
+    regs:{ 225:20, 226:20, 227:116, 228:90, 229:30 } },
   { key:"reverb-hall", name:"Hall", desc:"Hall · wide",
-    regs:{ 225:30, 226:45, 227:40, 228:70, 229:28 } },
+    regs:{ 225:30, 226:45, 227:95, 228:70, 229:28 } },
   { key:"reverb-plate", name:"Plate", desc:"Plate · bright dense",
-    regs:{ 225:10, 226:35, 227:60, 228:110, 229:25 } },
+    regs:{ 225:10, 226:35, 227:106, 228:110, 229:25 } },
   { key:"reverb-room", name:"Room", desc:"Small room · natural",
-    regs:{ 225:5, 226:12, 227:70, 228:95, 229:20 } },
+    regs:{ 225:5, 226:12, 227:106, 228:95, 229:20 } },
   { key:"reverb-ambient", name:"Ambient", desc:"Ambient · long tail big mix",
-    regs:{ 225:50, 226:75, 227:30, 228:60, 229:40 } },
+    regs:{ 225:50, 226:75, 227:85, 228:60, 229:40 } },
 ];
 export const REVERB_KNOBS: [string, number][] = [['PRE-DLY',225],['TIME',226],['HPF',227],['LPF',228],['MIX',229]];
 export const REVERB_MIX_ADDR = 229;   // 归零 = 关闭（代替已取消的 224）
