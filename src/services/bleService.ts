@@ -521,33 +521,14 @@ class BLEManager {
         await BleClient.stopLEScan().catch(() => {});
         await BleClient.requestLEScan({ allowDuplicates: true }, onResult);
       }
-      /* ★★ 2026-12-02（iOS「搜不到、连不上」的另一条路 · 用户同意后加）：
-         BFX1 已经被系统握着一条 BLE 连接时（刚杀掉 App 系统还没放手、旧版测试包还连着、
-         别的 App 连着），它**不再广播** —— 扫描永远扫不到，面板就一直停在「搜索中」。
-         CoreBluetooth 对这种情况的正解是 retrieveConnectedPeripherals(withServices:)：
-         按 BFX1 的服务号把系统已连接的外设要出来，再照常 connect（会立刻成功）。
-         · 只在 iOS 做：安卓按 MAC 直连，没有这个问题。
-         · 必须放在 requestLEScan **之后**：插件每次开扫都会清空自己的设备表，
-           先查后扫的话刚登记的设备又被清掉，connect 会报 "Device not found"。
-         · 插件全局队列在 iOS 上已关（见 ensureNativeReady），这个调用不会堵住写入；
-           原生侧是同步查询，仍套 JS 超时，失败静默。 */
-      if (IS_IOS) {
-        try {
-          const list = (await withTimeout(
-            BleClient.getConnectedDevices([BLE_SERVICE]), CALL_TIMEOUT_MS, 'ios connected devices',
-          )) as Array<{ deviceId?: string; name?: string }> | undefined;
-          for (const dev of list ?? []) {
-            if (!dev?.deviceId) continue;
-            onDeviceFound({
-              deviceId: dev.deviceId,
-              name: dev.name || 'BFX1',
-              uuids: [BLE_SERVICE],
-            });
-          }
-        } catch (e) {
-          console.warn('[BLE] iOS 查询系统已连接设备失败（忽略）', e);
-        }
-      }
+      /* ★★ 2026-12-02（v4.42 撤回）：v4.41 在这里加过「开扫后用 getConnectedDevices 补查系统
+         已连接的 BFX1」。上线后 iOS 实测连接后不停断联重连，已整段撤掉，扫描回到 v4.40 的行为
+         （只认广播）。原因分析（未在真机抓日志证实）：
+           · 本机是双模芯片（BLE 地址与经典蓝牙 MAC 绑定）。retrieveConnectedPeripherals 会把
+             「系统自己握着的那条链路」也交出来，App 抢在广播之前就去连它 —— 连的不再是
+             v4.40 一直在用的那条广播链路，链路不稳就掉线，重连链按同一个 ID 再连，循环。
+           · 面板在未连接时每次重渲染都会重开扫描，等于每次都多打一次原生查询。
+         要再做「设备被占用时找不到」的补救，必须先在真机上抓到日志，别直接恢复这段。 */
     }
   }
 
@@ -835,11 +816,6 @@ class BLEManager {
       await new Promise((r) => setTimeout(r, 100));
     }
     await BleClient.stopLEScan().catch(() => {});
-    /* ★ 2026-12-02：开扫会清空插件的设备表。目标设备若正被系统握着连接（不广播），
-       这轮扫描扫不到它 → 表里就没有它了。按 UUID 再登记一次，下一次 connect 才找得到。 */
-    if (!found && IS_IOS) {
-      try { await withTimeout(BleClient.getDevices?.([deviceId]), CALL_TIMEOUT_MS, 'ios re-register'); } catch { /* 忽略 */ }
-    }
   }
 
   async disconnect(): Promise<void> {
