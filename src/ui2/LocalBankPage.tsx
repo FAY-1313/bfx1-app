@@ -479,7 +479,11 @@ export default function LocalBankPage({
                   }}>{slotLabel(s)}</span>
                   <span style={{
                     fontSize: 11, color: on ? GOLD : '#7C8494',
-                    maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', padding: '0 3px',
+                    /* ★ 2026-12-02：名字最多折两行。以前单行截断，「BASS 1200 CLEAN / ROUND / BRIGHT / DRIVE」
+                       四格全显示成「BASS 120…」，分不出哪格是哪格。 */
+                    maxWidth: '100%', overflow: 'hidden', padding: '0 3px',
+                    display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical',
+                    whiteSpace: 'normal', overflowWrap: 'anywhere', textAlign: 'center', lineHeight: 1.2,
                   }}>{it?.data ? it.name : (lang === 'en' ? 'EMPTY' : '空')}</span>
                 </button>
               );

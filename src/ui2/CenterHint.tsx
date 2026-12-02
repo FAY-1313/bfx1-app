@@ -73,7 +73,7 @@ export default function CenterHint({ hint }: { hint: HintPayload | null }) {
           background: 'linear-gradient(180deg, rgba(38,40,47,.97), rgba(24,25,30,.97))',
           border: '1px solid rgba(240,111,33,.42)',
           boxShadow: '0 16px 44px rgba(0,0,0,.62), 0 0 0 1px rgba(0,0,0,.35) inset, 0 0 26px rgba(240,111,33,.14)',
-          backdropFilter: 'blur(14px)',
+          backdropFilter: 'blur(14px)', WebkitBackdropFilter: 'blur(14px)',
           animation: leaving
             ? `hintOut ${OUT_MS}ms ease forwards`
             : 'hintIn 220ms cubic-bezier(.16,1,.3,1) both',

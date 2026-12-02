@@ -46,6 +46,15 @@ set_key string :NSBluetoothPeripheralUsageDescription \
 "$PB" -c "Add :UIBackgroundModes array" "$PLIST"
 "$PB" -c "Add :UIBackgroundModes:0 string bluetooth-central" "$PLIST"
 
+# --- 锁竖屏（2026-12-02 用户拍板：界面是竖屏设计，横屏只剩中间一条窄栏）---
+"$PB" -c "Delete :UISupportedInterfaceOrientations" "$PLIST" 2>/dev/null || true
+"$PB" -c "Add :UISupportedInterfaceOrientations array" "$PLIST"
+"$PB" -c "Add :UISupportedInterfaceOrientations:0 string UIInterfaceOrientationPortrait" "$PLIST"
+"$PB" -c "Delete :UISupportedInterfaceOrientations~ipad" "$PLIST" 2>/dev/null || true
+"$PB" -c "Add :UISupportedInterfaceOrientations~ipad array" "$PLIST"
+"$PB" -c "Add :UISupportedInterfaceOrientations~ipad:0 string UIInterfaceOrientationPortrait" "$PLIST"
+"$PB" -c "Add :UISupportedInterfaceOrientations~ipad:1 string UIInterfaceOrientationPortraitUpsideDown" "$PLIST"
+
 # --- 出口合规：不含非豁免加密 → 免去每次上传的加密问答 ---
 set_key bool :ITSAppUsesNonExemptEncryption false
 

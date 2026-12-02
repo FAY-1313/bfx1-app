@@ -242,6 +242,9 @@ function TonePage({
   const [extOpen, setExtOpen] = useState(false);
   const [snaps, setSnaps] = useState<SnapStore>(readSnaps);
   const [fxPreset, setFxPreset] = useState<{ chorus: number; delay: number; reverb: number }>({ chorus: 0, delay: 0, reverb: 0 });
+  /* ★ 2026-12-02：载入音色时预设名跟随。音色用的预设不在下拉列表里（例如混响 Room）时，
+     用这里的名字顶替显示；用户从下拉里重新选一个就清掉。 */
+  const [fxNameOverride, setFxNameOverride] = useState<{ chorus?: string; delay?: string; reverb?: string }>({});
   const [presetSheet, setPresetSheet] = useState<'chorus' | 'delay' | 'reverb' | null>(null);
   /* ★ 2026-11-16（用户拍板）：PRE EQ 隐藏参数翻面。
      同一时刻只翻一张卡；背面编辑的字放在 preEqWords，保存后成为 `原名-1`。 */
@@ -547,10 +550,13 @@ function TonePage({
     if (!preset) return;
     const row = defaultRow(family, selRef.current[family]);
     const regs: Record<number, number> = { ...row.baseRegs, ...preset.regs };
-    regs[family === 'chorus' ? 215 : family === 'delay' ? 221 : 224] = 0;
+    /* ★ 2026-12-02：保持模块当前的开关状态（与选型号 applyRow 同口径）。
+       以前这里固定写 0（开）：模块关着时选预设，硬件被打开，界面的灯却还是灭的。 */
+    regs[family === 'chorus' ? 215 : family === 'delay' ? 221 : 224] = onRef.current[family] !== false ? 0 : 1;
     setRowRegs((prev) => ({ ...prev, [family]: regs }));
     setValues((prev) => ({ ...prev, [family]: decodeRowKnobs(row, regs) }));
     setFxPreset((prev) => ({ ...prev, [family]: index }));
+    setFxNameOverride((prev) => ({ ...prev, [family]: undefined }));
     await sendAll(regs, `${familyTitle(lang, family)} · ${preset.name}`, family, false);
     notifyOk(`${family === 'chorus' ? '合唱' : family === 'delay' ? '延迟' : '混响'} · ${preset.name}`);
     setPresetSheet(null);
@@ -752,6 +758,18 @@ function TonePage({
       if (typeof modules.boost === 'boolean' && typeof s.boost !== 'number') nextOn.boost = modules.boost;
     }
 
+    /* ★ 2026-12-02（用户：线材档位界面必须全部显示关闭）：
+       线材直通档（DI-PASSIVE / CABLE-20FT / CABLE-10FT-SILVER）是借 1ST OD 的滤波器做线材模拟，
+       寄存器 42 = 0，以前过载灯会亮、还挂着上一个音色的型号名。
+       判定：箱头两级 + 箱体都旁路，且音色没有带任何型号 —— 这时过载灯一律显示关。
+       只改界面显示；下面的寄存器镜像仍保留硬件真实值（42 = 0），线材模拟照常工作。 */
+    {
+      const sm = s.subModels;
+      const cableMode = regs[57] === 1 && regs[72] === 1 && regs[107] === 1
+        && !sm?.['amp-head'] && !sm?.cabinet && !sm?.overdrive;
+      if (cableMode) nextOn.overdrive = false;
+    }
+
     const nextValues = { ...valuesRef.current };
     const nextRegs = { ...regsRef.current };
     for (const family of HOME_FAMILIES) {
@@ -770,14 +788,48 @@ function TonePage({
       nextValues[family] = decodeRowKnobs(row, merged);
     }
 
+    /* ★ 2026-12-02（修「载入音色后合唱 / 延迟 / 混响的预设名不变」）：
+       旋钮是按寄存器同步的，但卡片右上角的预设名是单独的下标状态，以前载入音色从不更新它，
+       于是参数已经是 Room，名字还写着上一次的 Spring。这里按音色带的预设 key 对齐名字。 */
+    {
+      const fxLists = {
+        chorus: [CHORUS_UI_PRESETS, CHORUS_PRESETS],
+        delay: [DELAY_UI_PRESETS, DELAY_PRESETS],
+        reverb: [REVERB_UI_PRESETS, REVERB_PRESETS],
+      } as const;
+      const idxPatch: Partial<Record<'chorus' | 'delay' | 'reverb', number>> = {};
+      const namePatch: { chorus?: string; delay?: string; reverb?: string } = {};
+      let touched = false;
+      for (const family of ['chorus', 'delay', 'reverb'] as const) {
+        const token = s.subModels?.[family];
+        if (!token) continue;
+        const [uiList, fullList] = fxLists[family];
+        const i = uiList.findIndex((p) => p.key === token);
+        if (i >= 0) { idxPatch[family] = i; namePatch[family] = undefined; touched = true; }
+        else {
+          const hit = fullList.find((p) => p.key === token);
+          if (hit) { namePatch[family] = hit.name; touched = true; }
+        }
+      }
+      if (touched) {
+        setFxPreset((prev) => ({ ...prev, ...idxPatch }));
+        setFxNameOverride((prev) => ({ ...prev, ...namePatch }));
+      }
+    }
+
     setOn(nextOn);
     setSel(nextSel);
     setValues(nextValues);
     setRowRegs(nextRegs);
     if (typeof regs[1] === 'number') setGate(clamp01(regs[1] / 100));
-    if (typeof s.boost === 'number') {
-      setBoost(clamp01(s.boost));
-      nextOn.boost = s.boost > 0;
+    /* ★ 2026-11-30：激励与硬件同口径 —— 载入时 PGA = 模块开 ? round(BOOST×10) : 0。
+       旧写法只看 boost 数值：模块关但数值非 0 时灯是亮的；音色没带 boost（线材直通档）时
+       旋钮还停在上一个音色的档位，而硬件已经写成 0 档。 */
+    {
+      const bv = typeof s.boost === 'number' ? clamp01(s.boost) : 0;
+      const bOn = bv > 0 && s.modules?.boost !== false;
+      setBoost(bOn ? bv : 0);
+      nextOn.boost = bOn;
       setOn({ ...nextOn });
     }
   }, [sync?.tick]);
@@ -1041,7 +1093,7 @@ function TonePage({
               values={values.chorus}
               on={on.chorus !== false}
               onToggle={(r) => toggleModule('chorus', r)}
-              presetName={CHORUS_UI_PRESETS[fxPreset.chorus]?.name}
+              presetName={fxNameOverride.chorus ?? CHORUS_UI_PRESETS[fxPreset.chorus]?.name}
               onOpenPresets={() => setPresetSheet('chorus')}
               onKnobChange={(label, v) => setKnobValue('chorus', label, v)}
               onKnobCommit={(label, v) => { void commitKnob('chorus', label, v); }}
@@ -1056,7 +1108,7 @@ function TonePage({
               values={values.delay}
               on={on.delay !== false}
               onToggle={(r) => toggleModule('delay', r)}
-              presetName={DELAY_UI_PRESETS[fxPreset.delay]?.name}
+              presetName={fxNameOverride.delay ?? DELAY_UI_PRESETS[fxPreset.delay]?.name}
               onOpenPresets={() => setPresetSheet('delay')}
               onKnobChange={(label, v) => setKnobValue('delay', label, v)}
               onKnobCommit={(label, v) => { void commitKnob('delay', label, v); }}
@@ -1071,7 +1123,7 @@ function TonePage({
               values={values.reverb}
               on={on.reverb !== false}
               onToggle={(r) => toggleModule('reverb', r)}
-              presetName={REVERB_UI_PRESETS[fxPreset.reverb]?.name}
+              presetName={fxNameOverride.reverb ?? REVERB_UI_PRESETS[fxPreset.reverb]?.name}
               onOpenPresets={() => setPresetSheet('reverb')}
               onKnobChange={(label, v) => setKnobValue('reverb', label, v)}
               onKnobCommit={(label, v) => { void commitKnob('reverb', label, v); }}
@@ -1099,7 +1151,7 @@ function TonePage({
           lang={lang}
           title={pickerTitle(lang, presetSheet)}
           presets={presetSheet === 'chorus' ? CHORUS_UI_PRESETS : presetSheet === 'delay' ? DELAY_UI_PRESETS : REVERB_UI_PRESETS}
-          selected={fxPreset[presetSheet]}
+          selected={fxNameOverride[presetSheet] ? -1 : fxPreset[presetSheet]}
           onSelect={(i) => { void applyFxPreset(presetSheet, i); }}
           onClose={() => setPresetSheet(null)}
         />

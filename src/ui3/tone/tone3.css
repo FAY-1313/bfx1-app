@@ -564,6 +564,8 @@
   margin-left: -1.1px;
   border-radius: 2px;
   background: linear-gradient(#fff, #d8d2c4);
+  /* 第一条是 iOS 16.2 以下的兜底（不认 color-mix 时整条声明会被丢掉） */
+  box-shadow: 0 0 6px var(--t3k-accent, #ffa53a);
   box-shadow: 0 0 6px color-mix(in srgb, var(--t3k-accent, #ffa53a) 75%, transparent);
   transform-origin: 50% 100%;
 }
@@ -690,6 +692,7 @@
   font-weight: 800;
   letter-spacing: 0.04em;
   cursor: pointer;
+  -webkit-backdrop-filter: blur(3px);
   backdrop-filter: blur(3px);
 }
 .t3amp25-tools button:hover,
@@ -794,6 +797,7 @@
   background: rgba(8, 9, 10, 0.55);
   color: #b9b4a7;
   cursor: pointer;
+  -webkit-backdrop-filter: blur(3px);
   backdrop-filter: blur(3px);
 }
 .t3amp25-power-hit {
@@ -1048,6 +1052,7 @@
   height: 13px;
   padding: 0;
   border-radius: 3px;
+  border: 1px solid var(--fp-ink);   /* iOS 16.2 以下兜底 */
   border: 1px solid color-mix(in srgb, var(--fp-ink) 42%, transparent);
   background: color-mix(in srgb, var(--fp-ink) 10%, transparent);
   color: var(--fp-ink);
@@ -1060,6 +1065,7 @@
   height: 13px;
   padding: 0 3px;
   border-radius: 3px;
+  border: 1px solid var(--fp-ink);   /* iOS 16.2 以下兜底 */
   border: 1px solid color-mix(in srgb, var(--fp-ink) 42%, transparent);
   background: color-mix(in srgb, var(--fp-ink) 10%, transparent);
   color: var(--fp-ink);
@@ -1240,6 +1246,7 @@
   border-radius: 4px;
   background: rgba(9, 10, 11, 0.62);
   border: 1px solid rgba(255, 255, 255, 0.11);
+  -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
 }
 .t3cab-plaque span {
@@ -1279,6 +1286,7 @@
   background: rgba(9, 10, 11, 0.64);
   color: #ddd8cb;
   cursor: pointer;
+  -webkit-backdrop-filter: blur(4px);
   backdrop-filter: blur(4px);
 }
 .t3cab-nav button:disabled { opacity: 0.3; }
@@ -1383,15 +1391,23 @@
   --t3-mint: #57e3a5;
   --t3-red: #ff4b3e;
   position: fixed;
-  top: var(--sa-top, env(safe-area-inset-top, 0px));
-  bottom: var(--sa-bottom, env(safe-area-inset-bottom, 0px));
-  left: var(--sa-left, 0px);
-  right: var(--sa-right, 0px);
+  /* 2026-12-02（用户：型号选择弹层不要有空隙）：遮罩铺满整屏。
+     以前遮罩自己让出了底部安全区，弹层下面露出一条没压暗的页面；
+     现在弹层贴到屏幕底边，Home 条的位置由 .t3sheet 的 padding-bottom 让出来。 */
+  top: 0;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  box-sizing: border-box;
+  padding-top: var(--sa-top, env(safe-area-inset-top, 0px));
+  padding-left: var(--sa-left, 0px);
+  padding-right: var(--sa-right, 0px);
   z-index: 120;
   display: flex;
   align-items: flex-end;
   justify-content: center;
   background: rgba(3, 4, 5, 0.7);
+  -webkit-backdrop-filter: blur(5px);
   backdrop-filter: blur(5px);
   animation: t3fade 0.18s ease both;
 }
@@ -1402,7 +1418,9 @@
   max-height: 100%;
   display: flex;
   flex-direction: column;
-  padding: 0 12px calc(10px + var(--sa-bottom, env(safe-area-inset-bottom, 0px)));
+  /* 2026-12-02：底部安全区改由列表自己让（.t3sheet-list 的 padding-bottom），
+     列表可以一直滚到屏幕底边，弹层底部不再留一条空带。 */
+  padding: 0 12px 0;
   border-radius: 18px 18px 0 0;
   border: 1px solid rgba(255, 255, 255, 0.11);
   border-bottom: 0;
@@ -1528,7 +1546,7 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  padding: 1px 1px 8px;
+  padding: 1px 1px calc(10px + var(--sa-bottom, env(safe-area-inset-bottom, 0px)));
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
 }
@@ -1616,7 +1634,8 @@
 .t3cap-count { flex: 0 0 auto; min-width: 16px; padding: 1px 3px; border-radius: 3px; background: rgba(255, 255, 255, 0.06); color: var(--t3-dim); font-size: 6.2px; font-weight: 700; text-align: center; }
 
 /* ── 扩展参数 ── */
-.t3ext { max-width: 440px; max-height: 64dvh; padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+/* 64vh 在前：iOS 15.0–15.3 不认 dvh，整条声明会被丢掉 */
+.t3ext { max-width: 440px; max-height: 64vh; max-height: 64dvh; padding-bottom: calc(12px + var(--sa-bottom, env(safe-area-inset-bottom, 0px))); }
 .t3ext-body {
   display: flex;
   flex-wrap: wrap;
@@ -1753,6 +1772,7 @@
   background: rgba(8,9,10,.58);
   color: rgba(234,229,219,.75);
   cursor: pointer;
+  -webkit-backdrop-filter: blur(3px);
   backdrop-filter: blur(3px);
   transition: color .15s, border-color .15s, background .15s;
   -webkit-tap-highlight-color: transparent;

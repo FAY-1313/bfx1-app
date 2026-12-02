@@ -362,7 +362,23 @@ function PresetsPanel({ visible, onClose, presetRev, connectedDeviceId, register
   // ★ v3.61：面板收缩为「内容高度卡片」，外层半透明遮罩；v3.67 卡片改用 ModalCard。
   return (
     <>
-    <ModalCard zIndex={51} maxWidth={520} background="#31343b" borderColor="#454b55" overlayStyle={{ animation: 'panelFade 0.18s ease-out' }}>
+    <ModalCard zIndex={51} maxWidth={520} background="#31343b" borderColor="#454b55" overlayStyle={{ animation: 'panelFade 0.18s ease-out' }}
+      /* ★ 2026-12-02（用户：TONE3000 不要遮挡菜单）：入口改为贴在卡片正上方、遮罩之内。
+         以前是 fixed 贴在屏幕顶部，正好盖住顶栏的「中 / EN」按钮。 */
+      above={(
+      <button onClick={() => setShowNamNotice(true)} title="TONE3000 · NAM A2"
+        style={{
+          height: 40, padding: '0 12px', borderRadius: 10, cursor: 'pointer',
+          background: 'rgba(12,14,20,0.88)', border: '1px solid rgba(255,235,80,0.42)',
+          boxShadow: '0 6px 20px rgba(0,0,0,0.5)',
+          display: 'flex', alignItems: 'center', gap: 8,
+        }}>
+        <img src="/brand/tone3000-logo.svg" alt="TONE3000" draggable={false}
+          style={{ height: 18, width: 'auto', display: 'block' }} />
+        <img src="/brand/logo-bf@2x.png" alt="BFX1" draggable={false}
+          style={{ height: 20, width: 'auto', display: 'block', borderLeft: '1px solid rgba(255,255,255,0.22)', paddingLeft: 8 }} />
+      </button>
+      )}>
       {/* 加载档位: 全屏遮罩 */}
       {loading && (
         <div style={{ position: 'absolute', inset: 0, zIndex: 60, background: 'rgba(15,16,18,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10 }}>
@@ -447,7 +463,7 @@ function PresetsPanel({ visible, onClose, presetRev, connectedDeviceId, register
                     }}>
                     <span style={{ fontSize: 15, fontWeight: 800, color: isActive ? '#F06F21' : '#c2c9d6', fontFamily: '"Barlow-Regular_2",sans-serif' }}>{curGroup.label}{CH_LETTER[slot - curGroup.slots[0]]}</span>
                     {/* ★★ v3.62（用户拍板）：预设名**不随语言切换** —— 存的是什么语言就显示什么语言 */}
-                    {p?.name && <span style={{ fontSize: 11, color: isActive ? '#F06F21' : '#7C8494', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', padding: '0 3px' }}>{p.name}</span>}
+                    {p?.name && <span style={{ fontSize: 11, color: isActive ? '#F06F21' : '#7C8494', maxWidth: '100%', overflow: 'hidden', padding: '0 3px', display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', whiteSpace: 'normal', overflowWrap: 'anywhere', textAlign: 'center', lineHeight: 1.2 }}>{p.name}</span>}
                     {/* ★ v3.59（F5）：双向同步状态 —— 绿点 = 已同步，黄点 = 未同步。
                         新模型下预设库不写硬件，默认就是已同步；只有本地库上传失败才会变黄。 */}
                     <span style={{
@@ -533,33 +549,12 @@ function PresetsPanel({ visible, onClose, presetRev, connectedDeviceId, register
       </ModalFooter>
     </ModalCard>
 
-    {/* ★ 2026-11-18 v4.26：TONE3000 入口 —— 移到预设库面板「外面、上方半透明区」。
-        zIndex 52 高于 ModalCard 遮罩(51)、低于公告(70)，absolute 定位在面板上方。 */}
-    <button onClick={() => setShowNamNotice(true)} title="TONE3000 · NAM A2"
-      style={{
-        /* ★ 2026-11-19（真机报障：TONE3000 入口浮在屏幕 1/4 处，遮住压缩机/过载卡片）：
-           原来用 absolute + top: calc(safe-top + 10px)。但 absolute 的定位参考系是
-           最近的 positioned 祖先（这里是内容区容器），不是视口 —— 于是它跟着内容
-           落在了屏幕中上部，还压住了卡片。
-           改成 fixed：相对视口定位，才是"浮在页面顶部"的本意。 */
-        position: 'fixed', zIndex: 52,
-        top: 'calc(var(--sa-top, 0px) + 10px)', left: '50%', transform: 'translateX(-50%)',
-        height: 40, padding: '0 12px', borderRadius: 10, cursor: 'pointer',
-        background: 'rgba(12,14,20,0.88)', border: '1px solid rgba(255,235,80,0.42)',
-        boxShadow: '0 6px 20px rgba(0,0,0,0.5)',
-        display: 'flex', alignItems: 'center', gap: 8,
-      }}>
-      <img src="/brand/tone3000-logo.svg" alt="TONE3000" draggable={false}
-        style={{ height: 18, width: 'auto', display: 'block' }} />
-      <img src="/brand/logo-bf@2x.png" alt="BFX1" draggable={false}
-        style={{ height: 20, width: 'auto', display: 'block', borderLeft: '1px solid rgba(255,255,255,0.22)', paddingLeft: 8 }} />
-    </button>
 
     {/* ★ NAM A2 升级公告 —— 点任意处关闭（全屏层，zIndex 70） */}
     {showNamNotice && (
       <div onClick={() => setShowNamNotice(false)} style={{
         position: 'absolute', inset: 0, zIndex: 70, cursor: 'pointer',
-        background: 'rgba(8,9,13,0.82)', backdropFilter: 'blur(4px)',
+        background: 'rgba(8,9,13,0.82)', backdropFilter: 'blur(4px)', WebkitBackdropFilter: 'blur(4px)',
         display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
         padding: '28px 24px', textAlign: 'center',
       }}>

@@ -993,7 +993,7 @@ export default function DebugPanelV2({
 
       {paramScope && (
         <div onPointerUp={(e) => { if (e.target === e.currentTarget && !paramBusy) setParamScope(null); }}
-          style={{ position: 'absolute', inset: 0, zIndex: 22, background: 'rgba(4,5,7,.76)', backdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+          style={{ position: 'absolute', inset: 0, zIndex: 22, background: 'rgba(4,5,7,.76)', backdropFilter: 'blur(6px)', WebkitBackdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
           <div style={{
             width: '100%', borderRadius: 16, padding: '15px 15px 13px',
             background: 'linear-gradient(180deg,#2a2e37,#2a2f37)', border: '1px solid #3E4653',
@@ -1053,7 +1053,7 @@ export default function DebugPanelV2({
       {/* 导出弹窗 */}
       {exporting && (
         <div onPointerUp={(e) => { if (e.target === e.currentTarget) setExporting(false); }}
-          style={{ position: 'absolute', inset: 0, zIndex: 20, background: 'rgba(4,5,7,.72)', backdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+          style={{ position: 'absolute', inset: 0, zIndex: 20, background: 'rgba(4,5,7,.72)', backdropFilter: 'blur(6px)', WebkitBackdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
           <div style={{
             width: '100%', borderRadius: 16, padding: '15px 15px 13px',
             background: 'linear-gradient(180deg,#2a2e37,#2a2f37)', border: '1px solid #3E4653',

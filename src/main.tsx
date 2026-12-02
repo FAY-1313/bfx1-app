@@ -3,9 +3,13 @@ import App from "./App.tsx";
 import "./index.css";
 import { applySafeAreaInsets } from "./utils/safeArea.ts";
 import { applyTheme, readTheme } from "./config/theme.ts";
+import { applyLegacyCssFallback } from "./utils/legacyCss.ts";
 
 /* ★ v4.30：主题要在首帧之前落到 <html> 上，否则会看到"深色闪一下再变浅" */
 applyTheme(readTheme());
+
+/* ★ 2026-12-02：iOS 15.0–15.3 不支持 @layer，Tailwind 的基础重置会被整块丢掉 —— 补注入一份（新系统上是空操作） */
+applyLegacyCssFallback();
 
 /* 安全区先量一次，再挂 React —— 免得首帧顶栏压在灵动岛下面闪一下 */
 applySafeAreaInsets();

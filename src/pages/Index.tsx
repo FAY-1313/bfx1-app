@@ -1845,6 +1845,10 @@ export default function Index() {
       '恢复出厂音色 · 共 16 格（1a–4d）',
     );
     let done = 0;
+    /* ★ 2026-11-30（用户报障「恢复后 2、3 组四档听起来一样、没有失真」）：
+       旧流程每组只回读第 1 格，其余 12 格写没写进去 App 根本不知道，结尾却一律提示「已校验」。
+       现在 16 格**逐格回读**（不一致自动重发 2 轮），仍有差异就如实列出来。 */
+    const issues: Array<{ slot: number; readFailed: boolean; diff: RegDiff[] }> = [];
     for (let g = 0; g < 4; g++) {
       for (let k = 0; k < 4; k++) {
         const idx = g * 4 + k;
@@ -1858,14 +1862,32 @@ export default function Index() {
           boost,
           true,
           p.modules as Record<string, boolean> | undefined,
-          k === 0,   // 每组第 1 格做全表回读校验
+          true,      // 每一格都做全表回读校验
         );
         if (!res.ok) {
           endBusy();
           notifyErr(`${hwSlotName(dst)} 写入中断（已完成 ${done}/16 格），请重试`, { duration: 3800 });
           return false;
         }
+        if (res.diff.length || res.readFailed) issues.push({ slot: dst, readFailed: res.readFailed, diff: res.diff });
         done++;
+      }
+    }
+    /* ★ 2026-11-30：硬件频道表已经换成出厂 16 档 → 预设库模板 / 名字跟着换（与整组上传同口径），
+       否则踩钉、预设库切档后 UI 显示的还是恢复之前的音色。 */
+    for (const p of factory) {
+      savePresetLocal({ ...p, savedAt: Date.now() });
+      markPresetUserSlot(p.slot);
+      if (!issues.some((x) => x.slot === p.slot)) markChannelClean(p.slot);
+    }
+    setPresetRev((v) => v + 1);
+    /* 当前频道：让固件按新表重新下发一次（否则 DSP 里还是恢复前的声音），UI 同步到新模板。 */
+    {
+      const cur = activeSlotRef.current;
+      if (cur >= 1 && cur <= 16) {
+        await bleManager.jumpChannel(cur).catch(() => false);
+        localSlotRef.current = null;
+        restoreUiRef.current(cur);
       }
     }
     endBusy();
@@ -1878,7 +1900,18 @@ export default function Index() {
     const eb = bleManager.lastEbBatch;
     const mode = eb.per > 1 ? `批量${eb.per}帧/包` : '逐帧';
     const perf = `MTU${bleManager.mtu} · ${mode}`;
-    notifyOk(`已恢复出厂音色 ${done} 格 · 已校验（${secs}s · ${perf}）`, { duration: 8000 });
+    if (issues.length) {
+      const total = issues.reduce((n, x) => n + x.diff.length, 0);
+      setVerifyIssues(issues);
+      notifyErr(
+        issues.some((x) => x.readFailed)
+          ? `出厂音色已写入，但 ${issues.filter((x) => x.readFailed).map((x) => hwSlotName(x.slot)).join(' ')} 回读无应答，无法校验`
+          : `出厂音色已写入，有 ${total} 条参数与 App 不一致（${issues.map((x) => hwSlotName(x.slot)).join(' ')}，已自动重发 2 轮）`,
+        { duration: 8000 },
+      );
+      return true;
+    }
+    notifyOk(`已恢复出厂音色 ${done} 格 · 16 格全部回读一致（${secs}s · ${perf}）`, { duration: 8000 });
     return true;
   }, [syncChannelToHardware, t]);
 
@@ -2477,18 +2510,21 @@ export default function Index() {
             aria-label={lang === 'zh' ? 'Switch to English' : '切换到中文'}
             title={lang === 'zh' ? '中 · EN' : 'EN · 中'}
             style={{
-              flexShrink: 0, marginRight: 6, height: 40, padding: '0 9px',
+              /* ★ 2026-12-02（用户：中英文图标和蓝牙图标一样大小）：
+                 与右侧蓝牙 / 账号按钮同一规格 —— 44×44 热区 + 34×34 圆角方块。 */
+              width: 44, height: 44, padding: 0, border: 'none', background: 'transparent',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
-              border: 'none', background: 'none', cursor: 'pointer',
+              cursor: 'pointer', flexShrink: 0,
+              WebkitTapHighlightColor: 'transparent',
             }}
           >
             <span style={{
-              display: 'flex', alignItems: 'center', height: 22, padding: '0 7px',
-              borderRadius: 6, border: '1px solid rgba(255,255,255,0.18)',
-              background: 'rgba(255,255,255,0.06)',
-              color: '#cfd5dd', fontSize: 10, fontWeight: 800, letterSpacing: '0.06em',
-              fontFamily: '"Barlow-Regular_2", sans-serif', lineHeight: 1,
-            }}>{lang === 'zh' ? '中 / EN' : 'EN / 中'}</span>
+              width: 34, height: 34, borderRadius: 12,
+              display: 'flex', alignItems: 'center', justifyContent: 'center',
+              background: '#2c2f36', border: '1px solid #454b55',
+              color: '#c2c9d6', fontSize: 10, fontWeight: 800, letterSpacing: 0,
+              fontFamily: '"Barlow-Regular_2", sans-serif', lineHeight: 1, whiteSpace: 'nowrap',
+            }}>{lang === 'zh' ? '中/EN' : 'EN/中'}</span>
           </button>
 
           {/* ★ 2026-10-17（用户要求）：删除首页顶部的「档位 + 音色名」常显胶囊。
@@ -2757,7 +2793,7 @@ export default function Index() {
         {busy && createPortal(
           <div style={{
             position: 'fixed', inset: 0, zIndex: 9000,
-            background: 'rgba(10,11,13,0.55)', backdropFilter: 'blur(2px)',
+            background: 'rgba(10,11,13,0.55)', backdropFilter: 'blur(2px)', WebkitBackdropFilter: 'blur(2px)',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
             cursor: 'wait',
           }}>
@@ -2790,7 +2826,7 @@ export default function Index() {
         {verifyIssues && createPortal(
           <div style={{
             position: 'fixed', inset: 0, zIndex: 9200,
-            background: 'rgba(6,8,11,0.78)', backdropFilter: 'blur(3px)',
+            background: 'rgba(6,8,11,0.78)', backdropFilter: 'blur(3px)', WebkitBackdropFilter: 'blur(3px)',
             display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 18,
           }}>
             <div style={{

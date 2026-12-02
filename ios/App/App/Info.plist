@@ -30,18 +30,15 @@
 	<string>Main</string>
 	<!-- ★ 2026-11-07：删掉模板遗留的 armv7 能力声明（部署目标已是 iOS 15，
 	     只支持 arm64；留着会在新版 App Store 校验里被当成过时配置） -->
+	<!-- ★ 2026-12-02（用户拍板）：锁竖屏。界面是竖屏设计，横过来只剩中间一条窄栏。 -->
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
-		<string>UIInterfaceOrientationLandscapeLeft</string>
-		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>UISupportedInterfaceOrientations~ipad</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
 		<string>UIInterfaceOrientationPortraitUpsideDown</string>
-		<string>UIInterfaceOrientationLandscapeLeft</string>
-		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>UIViewControllerBasedStatusBarAppearance</key>
 	<true/>

@@ -27,6 +27,9 @@ export interface ModalCardProps {
   overlayStyle?: CSSProperties;
   /** 卡片额外样式 */
   cardStyle?: CSSProperties;
+  /** ★ 2026-12-02：贴在卡片正上方、遮罩之内的浮动内容（如预设库的 TONE3000 入口）。
+   *  跟着卡片一起居中，永远落在顶栏下面，不会盖住顶栏的按钮。 */
+  above?: ReactNode;
 }
 
 export function ModalCard({
@@ -37,7 +40,24 @@ export function ModalCard({
   borderColor = '#454b55',
   overlayStyle,
   cardStyle,
+  above,
 }: ModalCardProps) {
+  const card = (
+    <div
+      style={{
+        position: 'relative',
+        width: '100%', maxWidth, maxHeight: '100%',
+        borderRadius: 16, overflow: 'hidden',
+        background, border: `1px solid ${borderColor}`,
+        boxShadow: '0 18px 44px rgba(0,0,0,0.62)',
+        display: 'flex', flexDirection: 'column',
+        ...(above ? { flex: '0 1 auto', minHeight: 0 } : null),
+        ...cardStyle,
+      }}
+    >
+      {children}
+    </div>
+  );
   return (
     <div
       style={{
@@ -52,19 +72,15 @@ export function ModalCard({
         ...overlayStyle,
       }}
     >
-      <div
-        style={{
-          position: 'relative',
+      {above ? (
+        <div style={{
           width: '100%', maxWidth, maxHeight: '100%',
-          borderRadius: 16, overflow: 'hidden',
-          background, border: `1px solid ${borderColor}`,
-          boxShadow: '0 18px 44px rgba(0,0,0,0.62)',
-          display: 'flex', flexDirection: 'column',
-          ...cardStyle,
-        }}
-      >
-        {children}
-      </div>
+          display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10,
+        }}>
+          <div style={{ flexShrink: 0 }}>{above}</div>
+          {card}
+        </div>
+      ) : card}
     </div>
   );
 }
