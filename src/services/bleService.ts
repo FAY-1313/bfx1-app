@@ -1567,9 +1567,26 @@ class BLEManager {
       if (w && (evt === 0x03 || evt === 0x04)) {
         this._commitWaiters.delete(ch);
         w(evt === 0x03);
+      } else if (this._commitCodeWaiter && (evt === 0x03 || evt === 0x04 || evt === 0x05)) {
+        /* E7 查询的回答（03 / 04 / 05） */
+        this._commitCodeWaiter(evt);
       }
       this._onDeviceEvent?.(evt, ch);
       return;
+    }
+    /* ★ 2026-12-09：固件文档只写了回执是 `03 / 04 / 05`，没写帧长。上面按 3 字节 `EF evt ch` 处理；
+       这里兜住「裸 1–2 字节回执」的情况 —— **只在正等着回执时**才这样解释，
+       否则单字节 03/04/05 会被下面当成频道号（1 字节频道应答的兼容分支）。 */
+    if (data.length <= 2 && (data[0] === 0x03 || data[0] === 0x04 || data[0] === 0x05)
+      && (this._commitCodeWaiter || this._commitWaiters.size)) {
+      const code = data[0];
+      if (this._commitCodeWaiter) { this._commitCodeWaiter(code); return; }
+      if (code !== 0x05) {
+        const key = (data.length === 2 && this._commitWaiters.has(data[1]))
+          ? data[1] : this._commitWaiters.keys().next().value;
+        const w = key === undefined ? undefined : this._commitWaiters.get(key);
+        if (w && key !== undefined) { this._commitWaiters.delete(key); w(code === 0x03); return; }
+      }
     }
     if (data.length === 2 && data[0] === CMD_CHANNEL) {
       const ch = data[1];
@@ -1722,8 +1739,11 @@ class BLEManager {
   private async _writeToneFrame(cmd: number, sub: number, addr: number, val: number): Promise<boolean> {
     if (!this._connectedDeviceId) return false;
     if (this._demoMode) {
-      /* 演示模式：频道三表写入同样落到内存表（E8 清表忽略） */
-      if (cmd !== 0xE8) this._demoRegs.set(addr, val);
+      /* 演示模式：只有「写全量表」(EB typ=0) 落到内存表。
+         ★ 2026-12-08：原来除 E8 外一律写入 —— E9 提交帧（addr 字段是整组闪灯标志 0/1）
+         和 EB 的 PGA 帧（typ=3，addr=0）也被当成寄存器写了进去，
+         演示模式里恢复出厂后必然报「寄存器 1 不一致」。只影响演示，真机不走这里。 */
+      if (cmd === 0xEB && ((sub >> 5) & 3) === 0) this._demoRegs.set(addr, val);
       return true;
     }
     const release = await this._acquireWriteSlot(0xEB);
@@ -1866,6 +1886,54 @@ class BLEManager {
     return this._writeToneFrame(0xE9, ch & 0x1f, grp ? 1 : 0, 0);
   }
 
+  /**
+   * ★★★ 2026-12-09（固件文档《APP_恢复出厂音色_协议与流程_20261209》§3.3 / §3.4 / §四）：
+   *   **提交并确认回执**。E9 发出后等 `03`（成功）/ `04`（落盘失败）通知最多 1 秒；
+   *   没等到就发 `E7 <ch>` 主动查询（03 成功 / 04 落盘失败 / 05 设备没收到 E9）。
+   *   04、05 按文档只重发 E9，不重传 EB；最多重试 2 次。
+   *
+   *   返回：'ok' 设备确认已落盘 · 'fail' 设备明确报失败 · 'unknown' 始终没拿到回执
+   *   （通知丢了、查询也没读到 —— 不等于失败，调用方只做提示，不中止）· 'send' 帧没发出去。
+   */
+  async commitTone(ch: number, grp = 0): Promise<'ok' | 'fail' | 'unknown' | 'send'> {
+    if (this._demoMode) return (await this.sendCommit(ch, grp)) ? 'ok' : 'send';
+    let last: 'fail' | 'unknown' = 'unknown';
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const waiter = this._awaitCommit(ch, 1000);
+      if (!(await this.sendCommit(ch, grp))) { this._commitWaiters.delete(ch); return 'send'; }
+      let code: number | null = null;
+      const pushed = await waiter;
+      if (pushed !== null) code = pushed ? 0x03 : 0x04;
+      if (code === null) code = await this._queryCommit(ch);
+      if (code === 0x03) return 'ok';
+      if (code === 0x04) last = 'fail';
+      else if (code === null) return last;      // 查询也没结果：不再盲目重发 E9（每次 E9 都整包重写 flash）
+      /* 04 / 05 → 稍等再重发 E9 */
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    return last;
+  }
+
+  /** `E7 <ch>` 查询上一次提交结果：返回 0x03 / 0x04 / 0x05；读不到返回 null */
+  private async _queryCommit(ch: number): Promise<number | null> {
+    const waiter = this._awaitCommitCode(ch, 400);
+    if (!(await this._writeToneFrame(0xE7, ch & 0x1f, 0, 0))) { this._commitCodeWaiter = null; return null; }
+    const pushed = await waiter;
+    if (pushed !== null) return pushed;
+    /* 通知没到 → 读一次 F2 的当前值（固件把回执同时放在可读值里） */
+    const raw = await this.readRaw();
+    return parseCommitCode(raw, ch);
+  }
+
+  private _commitCodeWaiter: ((code: number) => void) | null = null;
+  private _awaitCommitCode(ch: number, ms: number): Promise<number | null> {
+    void ch;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => { this._commitCodeWaiter = null; resolve(null); }, ms);
+      this._commitCodeWaiter = (code: number) => { clearTimeout(timer); this._commitCodeWaiter = null; resolve(code); };
+    });
+  }
+
   // D7 (2026-09-22) 死代码清理: savePresetToHardware 已删除
   //   (唯一调用者 handleHardwareSave 无 UI 挂载, 同批删除)
   //   频道参数写硬件统一走 Index.tsx 的「上传」按键 / syncChannelToHardware (EB, 5ms)
@@ -1883,6 +1951,17 @@ async function importBlePlugin(): Promise<{
     console.warn("@capacitor-community/bluetooth-le not available, BLE writes disabled");
     return {};
   }
+}
+
+/** 从 F2 读回的原始字节里取提交回执码：认 `EF code ch`，也认裸 `code` / `code ch` */
+function parseCommitCode(raw: number[] | null, ch: number): number | null {
+  if (!raw || !raw.length) return null;
+  const isCode = (c: number) => c === 0x03 || c === 0x04 || c === 0x05;
+  if (raw[0] === 0xEF && raw.length >= 2 && isCode(raw[1])) {
+    return raw.length < 3 || raw[2] === ch ? raw[1] : null;   // 别的频道的旧回执不算
+  }
+  if (raw.length <= 2 && isCode(raw[0])) return raw[0];
+  return null;
 }
 
 export const bleManager = new BLEManager();

@@ -17,6 +17,9 @@ import { localSlotRef, PRESET_GROUPS, CH_LETTER, deriveAllKnobValues, loadChanne
 
 /* ★ 2026-11-24：从 Index.tsx 原样搬出（纯搬家，逻辑未改） */
 
+/** 预设库跳档序号：回问硬件档位时用来判断「期间有没有再切过」 */
+let jumpSeq = 0;
+
 function PresetsPanel({ visible, onClose, presetRev, connectedDeviceId, registerStore, bleManager, buildFrame, ampIdxV8, setAmpIdxV8, moduleEnabled, subModelNames, playMode, setPlayMode, setModuleEnabled, setSubModelNames, setLoadedKnobValues, getBoostKnob, onRestoreBoostKnob, inputVol, outputVol, inputMute, outputMute, setInputVol, setOutputVol, setInputMute, setOutputMute, setCleanResetTick, activeSlot, setActiveSlot, regCacheRef, bumpDebugRegTick, onSyncChannel, onOpenMetronome, onOpenTuner }: {
   visible: boolean; onClose: () => void;
   connectedDeviceId: string | null;
@@ -160,6 +163,26 @@ function PresetsPanel({ visible, onClose, presetRev, connectedDeviceId, register
         flashUp(t('toast.loadFail') || '切换失败，请重试', false);
         return;
       }
+      /* ★★★ 2026-12-08（用户报障「从 8 切回 1，音色不变」）：**跳转后回问硬件到底在哪一档**。
+         这条路径 App 只发一帧 EE，参数全靠固件自己按频道表下发；以前发完就当成功，
+         硬件要是没执行跳转（或跳到了别的档），界面照样高亮目标档 —— 看起来切了、声音没变。
+         现在等固件加载窗口结束后发一次 EE FF：
+           · 硬件回报的档位 ≠ 目标 → 明确提示「硬件没有切过去」（高亮由常驻的频道推送监听改回）；
+           · 回报 = 目标但声音仍不对 → 说明跳转已执行，问题在固件加载这一档的参数。
+         只读一帧，不写任何寄存器；期间又切了别的档 / 有写入在进行就放弃这次回问。 */
+      const mySeq = ++jumpSeq;
+      const label = (n: number) => `${Math.floor((n - 1) / 4) + 1}${CH_LETTER[(n - 1) % 4]}`;
+      window.setTimeout(async () => {
+        if (mySeq !== jumpSeq || isBusy()) return;
+        const now: number | null = await bleManager.queryChannel().catch(() => null);
+        if (mySeq !== jumpSeq || now == null || now === slot) return;
+        notifyErr(
+          lang === 'en'
+            ? `Device did not switch to ${label(slot)} — it reports ${label(now)}`
+            : `硬件没有切到 ${label(slot)}，回报仍在 ${label(now)}`,
+          { duration: 6000 },
+        );
+      }, slotBusyMs + 600);
     }
     if (!p) { endBusyAfter(slotBusyMs); handedOff = true; return; } // 空槽位: 仅选择, 不加载参数
 

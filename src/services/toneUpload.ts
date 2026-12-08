@@ -59,9 +59,30 @@ export interface RegDiff {
  *   地址集必须正好是固件的 117 条音色表 —— 多一条（表外地址）固件不存也不发，
  *   少一条（没上传）该格就会停在 1a 基线。导出给本地试听/预存包共用，保证
  *   「试听 = 上传 = 固件切档」三套数据同源。 */
-const TONE_TABLE_ADDRS: ReadonlySet<number> = new Set(
-  Object.keys((FW_BANK[0]?.registers ?? {}) as Record<string, number>).map(Number),
-);
+/* ★★★ 2026-12-09（固件文档《APP_恢复出厂音色_协议与流程_20261209》附录 A）：
+ *   **117 条地址的固定顺序**（index = 固件关键帧位图的 bit 位）。上传一律按这个顺序发。
+ *   以前这张表是从 FW_BANK[0] 的键推出来的（顺序不可靠，还混进了表外的 253），
+ *   现在以固件文档为准写死。260 在表内（可发，固件不下发）；253 不在表内（EB 写它会被忽略）。 */
+export const TONE_TABLE_ORDER: readonly number[] = [
+  1, 239, 8, 9, 10, 11, 12, 13, 44, 45, 46, 47, 49, 50, 51, 53, 54, 55, 56,
+  59, 60, 61, 62, 64, 65, 66, 68, 69, 70, 71, 74, 75, 76, 77, 79, 80, 81,
+  83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98,
+  108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125,
+  126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142,
+  216, 217, 218, 219, 220, 222, 223, 225, 226, 227, 228, 229,
+  254, 255, 256, 257, 258, 259, 260, 261,
+  0, 7, 42, 57, 215, 221, 224, 72, 107,
+];
+const TONE_TABLE_INDEX: ReadonlyMap<number, number> = new Map(TONE_TABLE_ORDER.map((a, i) => [a, i]));
+/* isToneTableAddr 的口径保持不变：117 条 + 253。
+   253 虽不在固件表里，但本地库切格（EA 直写）一直靠它带限幅旁路，这里不能把它筛掉；
+   上传表里的 253 由 buildUploadTable 单独删除。 */
+const TONE_TABLE_ADDRS: ReadonlySet<number> = new Set([...TONE_TABLE_ORDER, 253]);
+
+/** 按固件附录 A 的 index 排序（表外地址排最后，正常不会出现） */
+export function orderToneTable(addrs: number[]): number[] {
+  return [...addrs].sort((x, y) => (TONE_TABLE_INDEX.get(x) ?? 999) - (TONE_TABLE_INDEX.get(y) ?? 999));
+}
 
 /** 地址是否属于固件 117 条音色表（表外地址固件会静默拒收） */
 export function isToneTableAddr(a: number): boolean {
@@ -89,10 +110,23 @@ export function buildUploadTable(
     const a = Number(k);
     if (!isToneTableAddr(a)) delete out[a];
   }
-  /* ★ 2026-11-16（用户要求）：**253（限幅旁路）随频道表一起写** ——
-     A 组 = 1、其余组 = 0。它不在固件 117 条地址表里，所以上面的过滤会把它删掉，
-     这里单独补回；回读比对仍然跳过它（UPLOAD_SKIP 已包含 253）。 */
-  if (typeof registers[253] === 'number') out[253] = registers[253];
+  /* ★★★ 2026-12-09（固件文档 §六.1「必须发全 117 条」）：**缺的地址用 A1 中性表补齐**。
+   *   E8 会清空该频道的关键帧位图，只发存档里有的那些地址，固件切档时就只下发这些，
+   *   其余地址 DSP 里残留上一格的值。以前 1 组每档只发 24–30 条（缺 88–94 条），
+   *   2–4 组每档缺 7–18 条 —— 这是「切到 1 组箱头没关 / 延迟没旁路」的直接原因之一。
+   *   补齐用的值取 FW_BANK[0]（A1 中性表）：缺的都是该档没启用的模块的参数，
+   *   存档自己有的地址一律以存档为准，不会被覆盖。 */
+  {
+    const base = (FW_BANK[0]?.registers ?? {}) as Record<number, number>;
+    for (const a of TONE_TABLE_ORDER) {
+      if (out[a] === undefined && typeof base[a] === 'number') out[a] = base[a];
+    }
+    /* 260：表内占位，固件不下发；固定发 0（静音不随音色记忆，绝不发 1）。 */
+    out[260] = 0;
+  }
+  /* ★ 2026-12-09（固件文档 §六.3）：**253 不进上传表** —— 它不在 117 条里，EB 写 253 会被忽略，
+     还白占一个命令队列槽位。限幅旁路由固件在跨 1 组边界时自己处理。 */
+  delete out[253];
   /* ★ 2026-11-04：**253 不随音色上传**。固件规则固定为「1 组=1，其余组=0」，
    *   由切档时按目标组现算；上传写它会被忽略（也不参与回读比对）。 */
   void slot;

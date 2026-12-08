@@ -145,6 +145,7 @@ export function bypassDelayMs(addr: number): number {
   return REG_WRITE_MS;
 }
 
+
 /**
  * ★★ v3.74（2026-10-24 用户拍板）：**旁路位按目标值分段排序**
  *
@@ -159,9 +160,17 @@ export function bypassDelayMs(addr: number): number {
  *   ① 旁路位 且 目标 = 1（进旁路 / 关掉）→ **最前面**：先停算法，再改参数
  *   ② 数据类 → 地址升序
  *   ③ 旁路位 且 目标 = 0（出旁路 / 打开）→ 最后：参数全部就位才开声
- *   ④ 72 / 107 若目标是「打开」→ 仍固定收尾（72 → 107）
+ *   ④ 72 / 107 **无论开还是关**都固定收尾（72 → 107）
  *
- * 一句话：**关 = 前置，开 = 后置，数据居中。**
+ * 一句话：**关 = 前置，开 = 后置，数据居中；72 / 107 永远最后。**
+ *
+ * ★★★ 2026-12-08（用户拍板「写入参数时 72 和 107 放到最后写入，防止写入失败」）：
+ *   旧口径里 72 / 107 目标 = 1（关）时也排最前，于是线材直通 1a 的顺序是
+ *     0 · 7 · 42 · 57 · **72 · 107** · 215 · 221 · 224 · 数据…
+ *   72 / 107 一落，DSP 进入重建窗口，紧跟其后的 215 / 221 / 224 可能被丢 ——
+ *   正是「恢复出厂后 1a 还有混响」的表现（224=1 没写进去）。
+ *   现在这两位不看目标值，一律排在整批最后；它们后面不再有任何参数帧。
+ *   其余旁路位（0 / 7 / 42 / 57 / 215 / 221 / 224）仍按「关前置」不变。
  */
 export function orderBypassSplit<T>(
   items: T[],
@@ -174,9 +183,10 @@ export function orderBypassSplit<T>(
      *    而且这个音量参数要放到前面先做衰减，这样不会出现突然爆音。"
      *   排 0.5 = 在"关模块(0)"之后、"其它数据(1)"之前 —— 先压音量，再提增益。 */
     if (a === 239) return 0.5;
+    if (BYPASS_TAIL.includes(a)) return 3;              // 72 / 107：不看目标值，永远收尾
     if (!BYPASS_ADDR_SET.has(a)) return 1;              // 数据段
     if (v === 1) return 0;                              // 目标 = 旁路 → 前置
-    return BYPASS_TAIL.includes(a) ? 3 : 2;             // 目标 = 开启 → 后置 / 收尾
+    return 2;                                           // 目标 = 开启 → 后置
   };
   return [...items].sort((x, y) => {
     const ax = getAddr(x), ay = getAddr(y);
@@ -186,6 +196,19 @@ export function orderBypassSplit<T>(
     if (rx === 3) return BYPASS_TAIL.indexOf(ax) - BYPASS_TAIL.indexOf(ay);
     return ax - ay;
   });
+}
+
+/**
+ * 把 72 / 107 从一批帧里拆出来：`[其余帧, 收尾帧(72 → 107)]`。
+ * 用在「主批之后还有 post 段」的路径（延迟 / 合唱的 221 / 215 重新打开）——
+ * 那里光靠 orderBypassSplit 不够，post 段会排到 72 / 107 后面。
+ */
+export function splitBypassTail<T>(items: T[], getAddr: (item: T) => number): [T[], T[]] {
+  const body: T[] = [];
+  const tail: T[] = [];
+  for (const it of items) (BYPASS_TAIL.includes(getAddr(it)) ? tail : body).push(it);
+  tail.sort((x, y) => BYPASS_TAIL.indexOf(getAddr(x)) - BYPASS_TAIL.indexOf(getAddr(y)));
+  return [body, tail];
 }
 
 /* ══════════════════ 四、A1 全旁路与常开常量 ══════════════════ */

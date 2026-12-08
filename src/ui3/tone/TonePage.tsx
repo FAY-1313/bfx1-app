@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useI18n } from '../../i18n';
 import { EA_WRITE_MS } from '../../config/writeTiming';
-import { orderBypassSplit, switchWindowMs } from '../../data/passThrough';
+import { orderBypassSplit, splitBypassTail, switchWindowMs } from '../../data/passThrough';
 import { notifyAt, notifyErr, notifyInfo, notifyOk } from '../../services/feedback';
 import { bleManager } from '../../services/bleService';
 import { PRE_BYPASS_FX } from '../../services/switchPacks';
@@ -333,10 +333,13 @@ function TonePage({
       (a) => a,
       (a) => regs[a],
     );
+    /* ★ 2026-12-08（用户拍板）：72 / 107 放到整批最后，连 post 段也排在它们前面 */
+    const [body, tail] = splitBypassTail(mid, (a) => a);
     const plan: Array<[number, number]> = [
       ...pre,
-      ...mid.map((a) => [a, regs[a]] as [number, number]),
+      ...body.map((a) => [a, regs[a]] as [number, number]),
       ...post,
+      ...tail.map((a) => [a, regs[a]] as [number, number]),
     ];
     if (!plan.length) return;
 

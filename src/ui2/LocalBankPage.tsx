@@ -104,10 +104,12 @@ interface Props {
   onUploadAllGroups?: () => Promise<boolean> | void;
   /** ★ 2026-11-17 v4.24：恢复出厂音色 —— 下发冻结的出厂 16 档，不读当前库 */
   onRestoreFactory?: () => Promise<boolean> | void;
+  /** ★ 2026-12-08：只读核对硬件 16 格频道表（不写入） */
+  onVerifyTables?: () => Promise<boolean> | void;
 }
 
 export default function LocalBankPage({
-  visible, onClose, getCurrentTone, onApply, onUploadToPreset, onUploadAllGroups, onRestoreFactory,
+  visible, onClose, getCurrentTone, onApply, onUploadToPreset, onUploadAllGroups, onRestoreFactory, onVerifyTables,
 }: Props) {
   const { lang } = useI18n();
   const [slots, setSlots] = useState<BankItem[]>(() => {
@@ -534,6 +536,17 @@ export default function LocalBankPage({
           fontSize: 12, fontWeight: 800, letterSpacing: '0.04em',
           fontFamily: '"Barlow-Regular_2",sans-serif',
         }}>{lang === 'en' ? 'RESTORE FACTORY TONES' : '恢复出厂音色（覆盖 1a–4d）'}</button>
+        {/* ★ 2026-12-08：只读核对 —— 把硬件 16 格频道表读回来和 App 比，不写任何东西。
+            断电重启后再点一次，可以确认上传是否真的存进了硬件。 */}
+        {onVerifyTables && (
+          <button onClick={() => { void onVerifyTables(); }} style={{
+            width: '100%', height: 40, borderRadius: 10, marginBottom: 8,
+            cursor: 'pointer', background: 'transparent',
+            border: `1px solid ${LINE}`, color: '#c2c9d6',
+            fontSize: 12, fontWeight: 700, letterSpacing: '0.04em',
+            fontFamily: '"Barlow-Regular_2",sans-serif',
+          }}>{lang === 'en' ? 'CHECK DEVICE TABLES (READ ONLY)' : '核对硬件频道表（只读）'}</button>
+        )}
         <div style={{ display: 'flex', gap: 8 }}>
           <button onClick={openSave} style={{
             flex: 1, height: 44, borderRadius: 10, cursor: 'pointer',

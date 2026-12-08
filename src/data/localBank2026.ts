@@ -13,8 +13,8 @@ import { peqAdjustGain } from './peqCodec';
  * switching is a parameter/FX switch, not a full amp re-model.
  *
  * ★ 2026-11-16（用户拍板，第二版）：
- *   1 组 = **线材直通四档**，寄存器逐条取自固件出厂 1a–1d（firmwareBank.ts），
- *          与"现在固件的参数"完全同源；箱头/箱体/效果器全部旁路。
+ *   1 组 = **直通四档**；箱头/箱体/效果器全部旁路。
+ *          ★ 2026-12-08：1a 全旁路，1b–1d = 压缩器 + 激励器三档音量（1ST OD 四档都关）。
  *   2 组 = US CLEAN 85（美式 2x12 清音平台）
  *   3 组 = BRIT PLEXI 100 + BRIT TALL 4x12（马歇尔箱头/箱体）
  *   4 组 = US BASS 300（贝斯 8x10）
@@ -29,7 +29,7 @@ import { peqAdjustGain } from './peqCodec';
  * bypass bit.
  */
 
-interface LocalTone {
+export interface LocalTone {
   name: string;
   /** ★ 2026-11-30：箱头整组寄存器取自某个通道的 NAM 拟合（_def/headFits.ts 的 key）。
    *  给了它就不要再给 gainDb / volDb / driveDb / vol2Db —— 那些值已经在拟合结果里。 */
@@ -66,7 +66,7 @@ interface LocalTone {
   reverbMix?: number;
 }
 
-interface LocalGroup {
+export interface LocalGroup {
   headKey: string;
   cabKey: string;
   tones: LocalTone[];
@@ -82,9 +82,9 @@ interface LocalGroup {
  *   与旧实现的差别（旧版是错的，用户听到「加载不对」就是这里）：
  *     · A 组开机只下发 **23 帧**（位图选中的 24 个地址，260 被固件跳过），
  *       不是整张 117 条表；箱体段 108–142 不在关键帧内，**不要写**。
- *     · A1 才是全旁路（42=1）；**A2–A4 的 1ST OD 是启用的（42=0）**，
- *       靠 45/46/49/56 四个值区分线材/DI/线缆听感。
- *     · 四档 PGA 激励都是 0 dB（0x10，走 I2C，不在寄存器表里）。
+ *     · 固件自带的 A2–A4 是 1ST OD 启用（42=0）、靠 45/46/49/56 区分线材听感；
+ *       ★ 2026-12-08 起**恢复出厂音色不再这样做**（见下方 A_GROUP_VARIANTS 的说明）。
+ *     · 固件自带四档 PGA 激励都是 0 dB（0x10，走 I2C，不在寄存器表里）。
  *     · 253（限幅旁路）：**1 组固定 = 1**，其余组 = 0（换组时必须写）。
  * ══════════════════════════════════════════════════════════════════ */
 const A_GROUP_COMMON: Record<number, number> = {
@@ -109,17 +109,55 @@ const A_GROUP_COMMON: Record<number, number> = {
   261: 0x32,     // M1 输出 50
 };
 
-/** A1–A4 各自不同的 5 条（42/45/46/49/56） */
-const A_GROUP_VARIANTS: Array<{ name: string; regs: Record<number, number>; odOn: boolean }> = [
-  { name: 'DIRECT',            regs: { 42: 0x1, 45: 0x50A78A6F, 46: 0xC1882540, 49: 0x8, 56: 0x5106EAEA }, odOn: false },
-  { name: 'DI-PASSIVE',        regs: { 42: 0x0, 45: 0x50A78A6F, 46: 0x5188C540, 49: 0x4, 56: 0x5106EAEA }, odOn: true },
-  { name: 'CABLE-20FT',        regs: { 42: 0x0, 45: 0x50A787AF, 46: 0xC1882540, 49: 0xC, 56: 0x5106EAEA }, odOn: true },
-  { name: 'CABLE-10FT-SILVER', regs: { 42: 0x0, 45: 0x50A78A6F, 46: 0xC1882540, 49: 0x8, 56: 0x50A78AEA }, odOn: true },
+/* ══════════════════════════════════════════════════════════════════
+ * ★★★ 2026-12-08（用户拍板）：第 1 组**不再用 1ST OD 区分音色**。
+ *
+ *   用户原话：「恢复出厂音色里面，先关闭第一组的 1ST OD，不再使用这组参数来做音色区分。
+ *             使用压缩器 + 激励器，做不同音量区分即可，依然是 1A 直通，全部 BYPASS，
+ *             其他三个不同的音量搭配即可。」
+ *
+ *   · 四档的 1ST OD 全部旁路（42 = 1），OD 段系数四档相同（都用原 A1 的值，旁路后不起作用）；
+ *   · 1a DIRECT：全旁路，激励 0 dB —— 与之前完全一样；
+ *   · 1b / 1c / 1d：压缩器 LA-2A + 激励器，音量逐级 +3 dB（+3 / +6 / +9 dB，用户当天改定）。
+ *
+ * ★★★ 2026-12-09（用户报障「1 组没有做快切：组内切换和跨组一样慢」）：
+ *   上一版三档**只差激励档位**（1 / 2 / 3 档）。激励器是 ES8311 的 PGA，不在固件 117 条频道表里，
+ *   于是 1b / 1c / 1d 三张表**一条不差** —— 固件在 E9 提交时按相邻两张表的差异重算快切表，
+ *   差异为 0 的这两条边（1b↔1c、1c↔1d）是全 16 档里唯一没有差异的；2–4 组每一对相邻档都有差异，
+ *   它们的组内切换都是快的。（固件源码不在手里，「差异为 0 就退回全量」是按现象推的，未经固件方确认。）
+ *
+ *   现在把音量差放进表里：三档激励器同为 1 档（+3 dB），差的那部分交给压缩器补偿增益（reg 13，1 dB / 格）：
+ *       1b = 激励 +3 dB · 压缩增益 2 dB（LA-2A 型号默认）      → +3 dB
+ *       1c = 激励 +3 dB · 压缩增益 5 dB（比 1b 多 3 dB）        → +6 dB
+ *       1d = 激励 +3 dB · 压缩增益 8 dB（比 1b 多 6 dB）        → +9 dB
+ *   相邻档各有 1 条差异（reg 13），1a ↔ 1b / 1d 仍是压缩开关 + 压缩参数那几条。
+ *   ⚠️ 改完要重新生成 factoryBank2026.ts：tools/gen_factory_bank.sh
+ * ══════════════════════════════════════════════════════════════════ */
+/** 1ST OD 段四档共用的 5 条：42 = 1（旁路）+ 原 A1 的系数 */
+const A_GROUP_OD_OFF: Record<number, number> = {
+  42: 0x1, 45: 0x50A78A6F, 46: 0xC1882540, 49: 0x8, 56: 0x5106EAEA,
+};
+
+/** boost = 激励器归一值（0…1，×10 = 档位，3 dB / 档）；comp = 压缩器型号 id；
+ *  compGainDb = 压缩器补偿增益（reg 13，0…12 dB），不给 = 型号默认 */
+const A_GROUP_VARIANTS: Array<{ name: string; comp?: string; boost?: number; compGainDb?: number }> = [
+  { name: 'DIRECT' },
+  { name: 'DIRECT +3dB', comp: 'la2a', boost: 0.1 },
+  { name: 'DIRECT +6dB', comp: 'la2a', boost: 0.1, compGainDb: 5 },
+  { name: 'DIRECT +9dB', comp: 'la2a', boost: 0.1, compGainDb: 8 },
 ];
 
 function makePassthroughPreset(fwIndex: number, slot: number): LocalPreset {
   const v = A_GROUP_VARIANTS[fwIndex];
-  const registers: Record<number, number> = { ...A_GROUP_COMMON, ...v.regs };
+  const comp = v.comp ? COMP_MODELS.find((m) => m.id === v.comp) : undefined;
+  const boostOn = v.boost !== undefined && v.boost > 0;
+  const registers: Record<number, number> = {
+    ...A_GROUP_COMMON,
+    ...A_GROUP_OD_OFF,
+    /* 压缩器：整套型号参数 + 7 = 0（开）；不带压缩的档保持 A_GROUP_COMMON 里的 7 = 1 */
+    ...(comp ? { ...comp.regs, 7: 0 } : {}),
+    ...(comp && v.compGainDb !== undefined ? { 13: Math.max(0, Math.min(12, Math.round(v.compGainDb))) } : {}),
+  };
   return {
     slot,
     name: v.name,
@@ -127,18 +165,18 @@ function makePassthroughPreset(fwIndex: number, slot: number): LocalPreset {
     playMode: 'guitar',
     modules: {
       'noise-gate': false,
-      boost: false,          // PGA = 0x10（0 dB）
-      compressor: false,
-      overdrive: v.odOn,     // A2–A4 的 1ST OD 参与链路
+      boost: boostOn,        // 开 → 载入 / 上传时按 BOOST 档位写 PGA；关 → 0 dB
+      compressor: !!comp,
+      overdrive: false,      // ★ 2026-12-08：四档 1ST OD 全部旁路
       'amp-head': false,
       cabinet: false,
       chorus: false,
       delay: false,
       reverb: false,
     },
-    /* 直通档没有型号：subModels / knobValues 留空 */
-    subModels: {},
-    knobValues: {},
+    /* 直通档没有箱头 / 箱体 / 过载型号；带压缩的档记压缩器型号，界面才能显示对的旋钮 */
+    subModels: comp ? { compressor: comp.id } : {},
+    knobValues: boostOn ? { boost: { BOOST: v.boost as number } } : {},
     registers,
     savedAt: Date.now() - (slot - 1),
   };
@@ -203,7 +241,8 @@ function cabRegs(cabKey: string): Record<number, number> {
   return { ...out, ...CAB_FIXED };
 }
 
-function makePreset(group: LocalGroup, tone: LocalTone, slot: number, savedAt: number): LocalPreset {
+/** ★ 2026-12-09：导出给 tools/genCommunityTones.ts 用（社区音色与本地库同一套造表规则）。 */
+export function makePreset(group: LocalGroup, tone: LocalTone, slot: number, savedAt: number): LocalPreset {
   const head = TONE25_HEADS.find((h) => h.key === group.headKey) ?? TONE25_HEADS[0];
   const od = tone.od ? OD10_MODELS.find((m) => m.key === tone.od) : undefined;
   const comp = tone.comp ? COMP_MODELS.find((m) => m.id === tone.comp) : undefined;

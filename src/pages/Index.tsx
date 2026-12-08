@@ -24,7 +24,7 @@ import { THEME_SWITCH, applyTheme, readTheme, saveTheme, type ThemeMode } from '
 import { BG_ID, bgTint, getAccents, rollAccent, resetAccents, toggleAccentLock, subscribeAccents } from '../services/accentTheme';
 import { TEST_SWEEP_MAP } from '../data/_def/testSweep';
 import { savePresetLocal, markChannelDirty, markChannelClean, getLocalBankApplied, getBankSlot, markBankSlotUploaded, markPresetUserSlot, saveBankSlot } from '../services/localPresets';
-import { beginBusy, endBusy, isBusy, subscribeBusy, getBusy } from '../services/switchBusy';
+import { beginBusy, endBusy, isBusy, subscribeBusy, getBusy, updateBusySub } from '../services/switchBusy';
 /* ★★ v3.70（用户拍板）：本地库「预存切换包」——保存时算好「前后切换要改哪些参数 + 要不要静音」，
    切换时零判定直发；detectDrift 只记「App 改过哪些地址」用于补丁，成本 O(1)。 */
 import { getPack, rebuildPacks, PRE_BYPASS_FX, muteFor } from '../services/switchPacks';
@@ -33,12 +33,13 @@ import { markDrift, takeDrift, clearDrift, restoreDrift } from '../services/drif
 import { normalizeSubModels } from '../data/subModelNames';
 import { checkGroupModels, groupCheckReason } from '../services/uploadGuard';   /* ★ 2026-11-03 整组上传闸门 */
 import { LOCAL_BANK_ZH, LOCAL_BANK_EN } from '../config/bankLabels';
-import { buildUploadTable, diffTable, describeDiff, pgaValueForUpload, isToneTableAddr, type RegDiff } from '../services/toneUpload';
+import { buildUploadTable, diffTable, describeDiff, pgaValueForUpload, isToneTableAddr, orderToneTable, type RegDiff } from '../services/toneUpload';
 import { AMP_MODELS } from '../data/_def';
 import { TONE25_HEADS } from '../data/_def/tone25';
 import { resolveModelKey, hasKeyRegistry } from '../data/modelKey';
-import { PASSTHROUGH_MODULES, MODULE_PARAM_RANGES, getModuleOffRegs, REVERB_ON_DEFAULTS, isWritableAddr, FORBIDDEN_REGS, stripForbidden, INTERNAL_BYPASS_BY_MODULE, orderBypassSplit, REG_WRITE_MS, EB_WRITE_MS, switchPlan, switchDiffs, BYPASS_ADDRS, resetSwitchShadow } from '../data/passThrough';
+import { PASSTHROUGH_MODULES, MODULE_PARAM_RANGES, getModuleOffRegs, REVERB_ON_DEFAULTS, isWritableAddr, FORBIDDEN_REGS, stripForbidden, INTERNAL_BYPASS_BY_MODULE, orderBypassSplit, splitBypassTail, REG_WRITE_MS, EB_WRITE_MS, switchPlan, switchDiffs, BYPASS_ADDRS, resetSwitchShadow } from '../data/passThrough';
 import CommunityPanel from '../components/community/CommunityPanel';
+import UpdatePrompt from '../components/UpdatePrompt';
 /* ★ 2026-10-26：社区 → 本地库必须过同一套净化（白名单 + 禁写位 + 值域） */
 import { sanitizeRegisters } from '../services/presetSanitize';
 import { readLocalAccount, isLoggedIn } from '../services/account';
@@ -850,7 +851,10 @@ export default function Index() {
         busyStarted = true;
         /* ★★ v3.71：三段严格串行 —— 先旁路 → 写参数 → 恢复开关。
            每段都等写回调；`writeWithoutResponse` 的 FIFO 保证固件侧按序处理。 */
-        const segs = [fxPre, frames, fxPost].filter((s) => s.length > 0);
+        /* ★★★ 2026-12-08（用户拍板）：72 / 107 放到**整批最后**（连 post 段也排在它们前面）——
+           这两位一落 DSP 就进重建窗口，后面跟着的帧可能被丢。 */
+        const [body, tail] = splitBypassTail(frames, (f) => f.regAddr);
+        const segs = [fxPre, body, fxPost, tail].filter((s) => s.length > 0);
         let sent = 0;
         for (const seg of segs) {
           const res = await bleManager.writeEaBatch(seg);
@@ -1174,6 +1178,8 @@ export default function Index() {
   /* ★★★ 2026-11-03（方案 A）：上传回读校验的"不一致明细"。null = 不显示。
      条数不多（正常 0 条），只在真的对不上时弹，用来告诉用户具体是哪几个寄存器。 */
   const [verifyIssues, setVerifyIssues] = useState<Array<{ slot: number; readFailed: boolean; diff: RegDiff[] }> | null>(null);
+  /* ★ 2026-12-08：同一个明细弹窗也给「核对硬件频道表」用 —— 只是标题和说明不同 */
+  const [verifyFromCheck, setVerifyFromCheck] = useState(false);
   const [tourOpen, setTourOpen] = useState(false);
   const [tourActive, setTourActive] = useState(0);
   /* ★★★ 2026-11-02（用户要求）：软件教程结束后接一段「硬件按键教程」，首次连接时自动弹、可跳过。
@@ -1446,8 +1452,8 @@ export default function Index() {
     /* ★ 2026-11-04（用户拍板「减少非必要步骤」）：整组上传时只对第 1 格做全表回读校验，
        后 3 格跳过回读（EB 写失败仍会中止；省掉 3 次整表 EF 往返）。 */
     verify = true,
-  ): Promise<{ ok: boolean; diff: RegDiff[]; readFailed: boolean }> => {
-    const FAIL = { ok: false, diff: [] as RegDiff[], readFailed: false };
+  ): Promise<{ ok: boolean; diff: RegDiff[]; readFailed: boolean; commit: 'ok' | 'fail' | 'unknown' | 'send' }> => {
+    const FAIL = { ok: false, diff: [] as RegDiff[], readFailed: false, commit: 'send' as const };
     if (!bleManager.connected) { markChannelDirty(slot); return FAIL; }
     /* ★ 2026-11-02：**260（DSP 输出静音）永不上传** —— 静音是运行时状态，不属于音色。
      *   老本地库存档里可能还带着 260（早期版本把它当音色参数存过），这里统一剔掉；
@@ -1457,163 +1463,78 @@ export default function Index() {
       delete copy[260];
       registers = copy;
     }
-    /* ★★ v3.75（结构性收口）：排序口径全 App 只留 orderBypassSplit ——
-       关（目标=1）前置 / 数据居中 / 开（目标=0）后置，末两位 72 → 107。
-       旧的 orderAddrsBypassLast「旁路一律最后」在 A4→A1 这类全旁路目标上
-       会先改参数、后关箱头 = v3.74 想消灭的噪音又回来。 */
-    /* ★★★ 2026-11-03（用户要求「上传时用 EA 参数」）：
-     *   上传的表改成 **EA 口径** —— 与本地试听（EA 路径）**同一套地址集、同一套值**。
-     *
-     *   为什么不再用「1a 基线垫底补满 116 条」：
-     *     EA 路径只写**存档里真实存在**的那些参数（Twin 净声 = 105 条），
-     *     而垫底版是 116 条 —— 多出的 11 条是 1a（线材直通）的值，
-     *     与本地试听**根本不是同一套数据**。既然要"上传 = EA"，这里必须对齐。
-     *   固件侧 `tone_build_full()` 会把整张 117 条表都下发（含表里没写的那些，
-     *   它们在 E8 之后是 1a 基线），而 DSP 里那些地址在 EA 路径下**根本没被写过**
-     *   ⇒ 两边天然一致。
-     *
-     *   合成逻辑在 services/toneUpload.ts —— 上传与"回读校验"必须用**同一份**表，
-     *   否则比对基准会漂（"按 EA 值核准"）。 */
     const uploadFull = buildUploadTable(registers, slot, boost, modules);
-    const sorted = orderBypassSplit(Object.keys(uploadFull).map(Number), (a) => a, (a) => uploadFull[a]);
-    /* ★★ v3.56（2026-10-23）：写失败必须中止并保留「未同步」标记。
-       旧版 `writeRegister(...).catch(() => {})` 吞掉了失败 —— 而 writeRegister 失败时
-       返回的是 false（不是抛异常），于是「半张表写进去」也会走到 markChannelClean，
-       App 以为已同步、硬件却是残缺表，切档时就是音色错乱。 */
-    /* ★★S2c：上传 = 三表事务，一次性覆盖设备该频道
-     *   ① E8 清全量（设备侧回到出厂默认，避免"少传的部分变 0"）
-     *   ② EB <ch> 逐条写（只改设备 RAM，不写 DSP、不写 flash）
-     *   ③ E9 提交（落盘一次 + 设备按 16 张全量表重算快切 + 回 EF 03）
-     * 快切表由设备在提交时重算，App 不必上传；要手工定制时再发 EB typ=1/2。 */
+    /* ══════════════════════════════════════════════════════════════════════
+     * ★★★ 2026-12-09：整段按固件文档《APP_恢复出厂音色_协议与流程_20261209》重写
+     *   （适用固件 BF3-7018_noLAA_20261201 及之后）。
+     *
+     *   单频道事务：E8（清表）→ EB × 117（全量）→ EB PGA → E9（提交落盘）→ 等回执
+     *
+     *   对照文档改掉的 5 件事（前 3 件是「切到 1 组箱头没关 / 延迟没旁路 / 改顺序后无声」的原因）：
+     *   ① **117 条全发**（§六.1）：E8 会清空关键帧位图，少发的地址固件切档时不下发。
+     *      以前 1 组每档只发 24–30 条。补齐在 buildUploadTable 里做。
+     *   ② **逐帧发、间隔 ≥ 10 ms**（§五）：固件命令队列 16 槽、每 10 ms 最多消费 8 条，
+     *      发快了丢最旧的。以前安卓走「一包多帧」（MTU 247 时一包 20 帧）——
+     *      一包就超过 16 槽，每包最前面几帧被挤掉；而当时的顺序把「要关的旁路位」排在最前面，
+     *      被挤掉的正好是它们。iOS 是 5 ms 一帧，也低于文档要求。
+     *   ③ **顺序 = 附录 A**（1 · 239 · 8–13 · … · 261 · 0 · 7 · 42 · 57 · 215 · 221 · 224 · 72 · 107）。
+     *   ④ **不写 253**（§六.3）：不在表里，EB 写它被忽略；也不再用 EA 往 DSP 补这一帧（§一、§八）。
+     *   ⑤ **E9 后确认回执**（§3.4）：03 成功 / 04 落盘失败 / 05 没收到 E9；之后至少等 50 ms 再发下一格的 E8。
+     *
+     *   回读校验（EF EE ED）从事务里拿掉了：文档里没有这条命令，用户在真机上实测无应答，
+     *   每格白等 3 秒还报「无法校验」。成功与否现在以 E9 回执为准。
+     * ══════════════════════════════════════════════════════════════════════ */
+    void verify;
+    const GAP = Math.max(10, EB_WRITE_MS);
+    const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
     if (!(await bleManager.clearToneTable(slot, 0))) {
       notifyDebug(`E8 清表失败 ch=${slot}`);
       markChannelDirty(slot);
       return FAIL;
     }
-    /* ★★★ 2026-11-19（用户报障「安卓恢复出厂 30 秒+，iOS 只要 8-9 秒」）：
-       原来是逐帧写 —— 一帧一次 GATT 往返。
-         · iOS：CoreBluetooth 发出即返回，每帧只花 EB_WRITE_MS(5ms) → 1872 帧 ≈ 9 秒
-         · Android：每帧要等 onCharacteristicWrite（连接间隔 12~15ms）→ ≈ 30 秒+
-       改为「一包多帧」（固件已确认支持），Android 往返次数降到 1/15，预计 30s → 11s。
-       批量不可用（WebBLE / MTU 未协商 / 中途失败）时自动回退逐帧，
-       并从 batch.sent 处继续，已成功的不重复写。 */
-    const ebList = sorted.map((addr) => ({ addr, value: uploadFull[addr] }));
-    const batch = await bleManager.writeToneEBBatch(slot, 0, ebList);
-    let ebSent = batch.sent;
-    if (!batch.ok) {
-      for (let i = batch.sent; i < ebList.length; i++) {
-        const { addr, value } = ebList[i];
-        let ok = await bleManager.writeToneEB(slot, 0, addr, value).catch(() => false);
-        if (!ok) {
-          await new Promise(r => setTimeout(r, 40));           // GATT 拥塞重试一次
-          ok = await bleManager.writeToneEB(slot, 0, addr, value).catch(() => false);
-        }
-        if (!ok) {
-          notifyDebug(`EB 写失败 ch=${slot} addr=${addr}（已发 ${ebSent}/${ebList.length}）`);
-          markChannelDirty(slot);
-          return FAIL;
-        }
-        ebSent++;
-        await new Promise(r => setTimeout(r, EB_WRITE_MS));
+    await pause(GAP);
+    const ebList = orderToneTable(Object.keys(uploadFull).map(Number))
+      .map((addr) => ({ addr, value: uploadFull[addr] }));
+    for (let i = 0; i < ebList.length; i++) {
+      const { addr, value } = ebList[i];
+      let ok = await bleManager.writeToneEB(slot, 0, addr, value).catch(() => false);
+      if (!ok) {
+        await pause(40);                                      // GATT 拥塞重试一次
+        ok = await bleManager.writeToneEB(slot, 0, addr, value).catch(() => false);
       }
+      if (!ok) {
+        notifyDebug(`EB 写失败 ch=${slot} addr=${addr}（已发 ${i}/${ebList.length}）`);
+        markChannelDirty(slot);
+        return FAIL;
+      }
+      await pause(GAP);
     }
-    /* ★★★ 2026-10-31（用户报障「UI 音色和固件音色不一致，特别是激励器」）：
-     *   激励器（BOOST）不在 117 条寄存器里 —— 它是 ES8311 的模拟输入 PGA（Reg0x14），
-     *   只能走 I2C。以前上传**不带这一帧**，硬件该频道保留的是固件出厂表里的旧 pga，
-     *   于是同一个频道「App 显示 9 dB、硬件是 18 dB」。
-     *   现在跟 117 条参数进同一个事务：E8 清 → EB 逐条 → **EB PGA(typ=3)** → E9 提交，
-     *   固件把 pga 存在频道槽位里，切档时由 es8311_set_pga_gain() 写入。
-     *   值口径与 App 的 writePGA 完全一致：0x10 + round(boost×10)。
-     *   ★★★ 2026-11-03：**补上 modules.boost 门控** —— EA（本地试听）路径是
-     *   `boostOn ? round(bv*10) : 0`，即 boost 模块关时写 0 dB；
-     *   旧上传口径不看模块开关 ⇒ boost 关但旋钮有值时固件会比本地试听多 3~30 dB
-     *   的激励。这是两边口径不一致的**真实听感差**，本版统一。 */
+    /* 激励器（PGA）：不在 117 条里，EB typ=3、地址 0，单独一帧（§六.2）。
+       值口径与 App 的 writePGA 一致：0x10 + 档位，boost 模块关 → 0x10（0 dB）。 */
     {
       const pga = pgaValueForUpload(boost, modules);
       let ok = await bleManager.writeToneEB(slot, 3, 0, pga).catch(() => false);
       if (!ok) {
-        await new Promise(r => setTimeout(r, 40));
+        await pause(40);
         ok = await bleManager.writeToneEB(slot, 3, 0, pga).catch(() => false);
       }
       if (!ok) { markChannelDirty(slot); return FAIL; }
-      await new Promise(r => setTimeout(r, EB_WRITE_MS));
+      await pause(GAP);
     }
-    /* ★★★ 2026-11-03（用户拍板）：**提交只发不等**，回执改由设备闪灯表达。
-     *   · 单频道上传 → 该频道灯闪 5 秒；整组上传 → 该组 4 灯一起闪 5 秒
-     *   · 落盘失败 → 红色快闪 3 秒（设备自己说真话，比 BLE 回传可靠）
-     *   因此这里**不再弹"写入失败（组内一致性未完成）"** —— 那条提示的根因是
-     *   回执通知在连发上百帧 EB 之后必然拥塞，属于误报，用户已要求去掉。
-     *   真正的写失败（E8/EB 的 GATT 写失败）仍会返回 false 并提示。 */
-    if (!(await bleManager.sendCommit(slot, flashGroup ? 1 : 0))) {
+    /* 提交：E9 落盘 + 重算快切表；E9 不下发 DSP，要听到新音色必须切一次档。 */
+    const commit = await bleManager.commitTone(slot, flashGroup ? 1 : 0);
+    if (commit === 'send') {
       notifyDebug(`E9 提交帧发送失败 ch=${slot}`);
       markChannelDirty(slot);
       return FAIL;
     }
-    /* ★★★ 2026-11-16（用户拍板）：253（限幅旁路）与组号绑定 —— **1 组=1，其余组=0**。
-       它不在固件 117 条表里（EB 上传带不上），所以表写完后补一帧 EA 到 live DSP，
-       保证「上传完听到的」与目标组的限幅状态一致。 */
-    await bleManager.writeRegister(253, slot <= 4 ? 1 : 0, 0xEA).catch(() => {});
-    /* ★ 2026-11-03：频道表变了 ⇒ App 手里"硬件当前值"的镜像不再可信
-     *   （DSP 还没重下发，但目标数据已经变了）。清掉镜像并让下一次切档走全量，
-     *   否则"值相同就跳过"会把 215 这类开关位漏发（D4 出厂就是合唱开）。 */
+    await pause(60);                                          // §五：E9 后至少 50 ms 再发下一格的 E8
+    /* 频道表变了 ⇒ App 手里「硬件当前值」的镜像不再可信，下一次本地库切格走全量。 */
     registerStore.clear();
     resetSwitchShadow();
     forceFullNextRef.current = true;
-    markChannelClean(slot);
-
-    /* ★ 2026-11-04：整组上传后 3 格不做回读（见入口注释），直接按成功返回。 */
-    if (!verify) return { ok: true, diff: [], readFailed: false };
-
-    /* ══════════════════════════════════════════════════════════════════
-     * ★★★ 2026-11-03（用户拍板 · 方案 A）：**上传闭环校验**
-     *
-     *   为什么必须做：EB 是 writeWithoutResponse 语义，`ok=true` 只代表协议栈
-     *   接受了这一包，**不代表设备收到并写进表里**；固件侧 `tone_set_full` 对表外
-     *   地址也是静默拒收。所以"少了一些参数"只能靠回读证明。
-     *
-     *   流程：回读整表 → 与 buildUploadTable() 的 116 条逐条比 → 有差异就只重发
-     *   那几条 + 重新 E9 落盘 → 再读一次；最多 2 轮。仍有差异就原样带回给调用方，
-     *   由 UI 弹框列出**具体地址和两边的值**。
-     * ══════════════════════════════════════════════════════════════════ */
-    let vDiff: RegDiff[] = [];
-    let vReadFail = false;
-    {
-      const hw = await bleManager.readToneTable(slot, 3000);
-      if (!hw) {
-        vReadFail = true;
-        notifyDebug(`校验回读失败 ch=${slot}（设备无应答）`);
-      } else {
-        vDiff = diffTable(uploadFull, hw);
-      }
-      for (let round = 0; round < 2 && !vReadFail && vDiff.length; round++) {
-        notifyDebug(`校验不一致 ch=${slot}: ${vDiff.length} 条，重发第 ${round + 1} 轮`);
-        for (const d of vDiff) {
-          let ok2 = await bleManager.writeToneEB(slot, 0, d.addr, d.app).catch(() => false);
-          if (!ok2) {
-            await new Promise(r => setTimeout(r, 40));
-            ok2 = await bleManager.writeToneEB(slot, 0, d.addr, d.app).catch(() => false);
-          }
-          await new Promise(r => setTimeout(r, EB_WRITE_MS));
-        }
-        await bleManager.sendCommit(slot, flashGroup ? 1 : 0);
-        const hw2 = await bleManager.readToneTable(slot, 3000);
-        if (!hw2) { vReadFail = true; break; }
-        vDiff = diffTable(uploadFull, hw2);
-      }
-    }
-    /* ★★★ 2026-11-04（用户拍板）：**上传不再直写 DSP，也不再发 0xE6 接管**。
-     *
-     *   旧流程在上传后逐格用 EA 把参数写进 DSP、再让固件"这一格别下发"。
-     *   EA 是全局 DSP 状态，整组 4 格逐个写只会留下最后一格的内容，
-     *   但 4 格都被标记成"已就位" ⇒ 上传后切哪一格都没变化（听起来都是最后一格），
-     *   重启后标记消失、固件按表下发 ⇒ 用户感觉"重启后切档声音变化很大"。
-     *
-     *   现在：上传只写固件表（E8/EB/PGA/E9），切档由固件按频道表 + 关键帧位图
-     *   统一下发；上传后的第一次切换走全量（内容代次不一致），之后同组相邻走快切。
-     *   `forceFullNextRef` 已经在下面置位，保证 App 侧下一次切换也按全量算。 */
-    /* 校验没通过 → 这一格仍算"未同步"，黄点保留，提示用户重传 */
-    if (vDiff.length || vReadFail) markChannelDirty(slot);
-    return { ok: true, diff: vDiff, readFailed: vReadFail };
+    if (commit === 'fail') markChannelDirty(slot); else markChannelClean(slot);
+    return { ok: true, diff: [], readFailed: false, commit };
   }, []);
 
 
@@ -1669,7 +1590,8 @@ export default function Index() {
         /* ★ 2026-11-04：只有整组第 1 格做全表回读校验 */
         k === 0,
       );
-      if (!res.ok) return { ok: false, done, failSlot: dst, issues };
+      /* ★ 2026-12-09：设备明确报落盘失败（E9 回 04，重发仍失败）= 这一格没存住，按失败处理 */
+      if (!res.ok || res.commit === 'fail') return { ok: false, done, failSlot: dst, issues };
       if (res.readFailed || res.diff.length) {
         issues.push({ slot: dst, readFailed: res.readFailed, diff: res.diff });
       }
@@ -1759,7 +1681,7 @@ export default function Index() {
         { duration: 4200 },
       );
     } else {
-      notifyOk(`${gName} 已上传 ${r.done} 格 · 已校验`, { duration: 3600 });
+      notifyOk(`${gName} 已上传 ${r.done} 格 · 切一次档后生效`, { duration: 3600 });
     }
     return true;
   }, [commitLocalGroupToPresets, t, writeLocalGroupToHardware]);
@@ -1812,6 +1734,7 @@ export default function Index() {
     endBusy();
     if (issues.length) {
       const total = issues.reduce((n, x) => n + x.diff.length, 0);
+      setVerifyFromCheck(false);
       setVerifyIssues(issues);
       notifyErr(
         issues.some((x) => x.readFailed)
@@ -1820,7 +1743,7 @@ export default function Index() {
         { duration: 4600 },
       );
     } else {
-      notifyOk(`四组已上传 ${done} 格 · 已校验`, { duration: 4000 });
+      notifyOk(`四组已上传 ${done} 格 · 切一次档后生效`, { duration: 4000 });
     }
     return true;
   }, [commitLocalGroupToPresets, t, writeLocalGroupToHardware]);
@@ -1845,10 +1768,10 @@ export default function Index() {
       '恢复出厂音色 · 共 16 格（1a–4d）',
     );
     let done = 0;
-    /* ★ 2026-11-30（用户报障「恢复后 2、3 组四档听起来一样、没有失真」）：
-       旧流程每组只回读第 1 格，其余 12 格写没写进去 App 根本不知道，结尾却一律提示「已校验」。
-       现在 16 格**逐格回读**（不一致自动重发 2 轮），仍有差异就如实列出来。 */
-    const issues: Array<{ slot: number; readFailed: boolean; diff: RegDiff[] }> = [];
+    /* ★ 2026-12-09：成功与否以 E9 回执为准（固件文档 §八）。
+       commitFailed = 设备明确报落盘失败（04）；commitUnknown = 通知和 E7 查询都没拿到结果。 */
+    const commitFailed: number[] = [];
+    const commitUnknown: number[] = [];
     for (let g = 0; g < 4; g++) {
       for (let k = 0; k < 4; k++) {
         const idx = g * 4 + k;
@@ -1856,20 +1779,21 @@ export default function Index() {
         const p = factory[idx];
         if (!p) { endBusy(); notifyErr('出厂数据缺失，恢复中止', { duration: 3600 }); return false; }
         const boost = (p.knobValues as Record<string, Record<string, number>> | undefined)?.['boost']?.['BOOST'];
+        updateBusySub(`恢复出厂音色 · 正在写 ${hwSlotName(dst)}（${dst}/16）`);
         const res = await syncChannelToHardware(
           dst,
           withSwitchPlan(p.registers ?? {}, p.modules as Record<string, boolean> | undefined),
           boost,
           true,
           p.modules as Record<string, boolean> | undefined,
-          true,      // 每一格都做全表回读校验
         );
         if (!res.ok) {
           endBusy();
           notifyErr(`${hwSlotName(dst)} 写入中断（已完成 ${done}/16 格），请重试`, { duration: 3800 });
           return false;
         }
-        if (res.diff.length || res.readFailed) issues.push({ slot: dst, readFailed: res.readFailed, diff: res.diff });
+        if (res.commit === 'fail') commitFailed.push(dst);
+        else if (res.commit === 'unknown') commitUnknown.push(dst);
         done++;
       }
     }
@@ -1878,42 +1802,101 @@ export default function Index() {
     for (const p of factory) {
       savePresetLocal({ ...p, savedAt: Date.now() });
       markPresetUserSlot(p.slot);
-      if (!issues.some((x) => x.slot === p.slot)) markChannelClean(p.slot);
+      if (!commitFailed.includes(p.slot)) markChannelClean(p.slot);
     }
     setPresetRev((v) => v + 1);
-    /* 当前频道：让固件按新表重新下发一次（否则 DSP 里还是恢复前的声音），UI 同步到新模板。 */
+    /* ★★★ 2026-12-09（固件文档 §一 / §四 / §八「全程没有使用 EA 做恢复」）：
+       收尾**只发一帧 EE 当前频道**。E9 已经把「镜像脏」置位，这次切档固件会按新表全量下发。
+       2026-12-08 加的「EA 把当前格直写进 DSP」已删除 —— 那是为了补救「1a 还有混响」，
+       真正的原因是表没写全 / 写太快丢帧（见 syncChannelToHardware 的说明），不是 DSP 没刷新。
+       PGA、253 也都由固件在切档时自己处理，App 不再补写。 */
+    let jumpFailed = false;
     {
       const cur = activeSlotRef.current;
       if (cur >= 1 && cur <= 16) {
-        await bleManager.jumpChannel(cur).catch(() => false);
+        updateBusySub('恢复出厂音色 · 等待硬件按新表重载当前频道');
+        jumpFailed = !(await bleManager.jumpChannel(cur).catch(() => false));
+        /* 固件全量下发：117 帧 + 9 个旁路帧（旁路帧最长各等 500 ms），按上限等完再撤遮罩 */
+        if (!jumpFailed) await new Promise((r) => setTimeout(r, 250 + 108 * 10 + 9 * 500 + 400));
         localSlotRef.current = null;
         restoreUiRef.current(cur);
       }
     }
     endBusy();
-    /* ★ 2026-11-19：把「耗时 / MTU / 每包帧数」直接显示出来 ——
-       framesPerPacket 为 1 就说明 MTU 还停在 23，批量写等于没生效。 */
-    /* ★ 2026-11-20：显示**实际**生效的每包帧数。
-       framesPerPacket 只是 MTU 算出来的理论值（20），批量若被 GATT 拒绝会自适应
-       降级甚至回退逐帧 —— 只显示理论值会让人误以为"已经在批量了"。 */
     const secs = ((Date.now() - t0) / 1000).toFixed(1);
-    const eb = bleManager.lastEbBatch;
-    const mode = eb.per > 1 ? `批量${eb.per}帧/包` : '逐帧';
-    const perf = `MTU${bleManager.mtu} · ${mode}`;
-    if (issues.length) {
-      const total = issues.reduce((n, x) => n + x.diff.length, 0);
-      setVerifyIssues(issues);
+    if (commitFailed.length) {
       notifyErr(
-        issues.some((x) => x.readFailed)
-          ? `出厂音色已写入，但 ${issues.filter((x) => x.readFailed).map((x) => hwSlotName(x.slot)).join(' ')} 回读无应答，无法校验`
-          : `出厂音色已写入，有 ${total} 条参数与 App 不一致（${issues.map((x) => hwSlotName(x.slot)).join(' ')}，已自动重发 2 轮）`,
-        { duration: 8000 },
+        `出厂音色已写入，但 ${commitFailed.map(hwSlotName).join(' ')} 设备报落盘失败（灯红闪），请再恢复一次`,
+        { duration: 9000 },
       );
       return true;
     }
-    notifyOk(`已恢复出厂音色 ${done} 格 · 16 格全部回读一致（${secs}s · ${perf}）`, { duration: 8000 });
+    if (jumpFailed) {
+      notifyErr(`已恢复出厂音色 ${done} 格，但切档帧没发出去：请手动切到其它频道再切回`, { duration: 8000 });
+      return true;
+    }
+    if (commitUnknown.length) {
+      notifyInfo(
+        `已恢复出厂音色 ${done} 格（${secs}s）· ${commitUnknown.length} 格没收到设备回执（${commitUnknown.map(hwSlotName).join(' ')}），以设备闪灯为准`,
+        { duration: 9000 },
+      );
+      return true;
+    }
+    notifyOk(`已恢复出厂音色 ${done} 格 · 16 格设备均已确认落盘（${secs}s）`, { duration: 8000 });
     return true;
   }, [syncChannelToHardware, t]);
+
+  /**
+   * ★ 2026-12-08（用户报障「切回 1 组箱头没关 / 开机 1 频道过载没旁路」）：**只读**核对硬件频道表。
+   *
+   * 这两个场景里 App 一个参数都不发（切档只发 EE，开机连接零写入），声音完全由固件按它自己的
+   * 频道表下发。所以要先分清是「表里的值就不对」还是「表对、固件下发时没生效」：
+   *   · 把 16 格表从硬件读回来，和 App 认为它应该有的内容（预设库模板）逐条比；
+   *   · **断电重启后再点一次** —— 重启后固件是从闪存把表读回内存的，这时还一致，
+   *     就说明上传确实落盘了，问题不在 App 写入这一侧。
+   * 全程不写硬件。
+   */
+  const handleVerifyTables = useCallback(async (): Promise<boolean> => {
+    if (isBusy()) return false;
+    if (!bleManager.connected) {
+      notifyInfo(t('toast.connectBtFirst'), { duration: 3000 });
+      return false;
+    }
+    beginBusy('核对中…', '读回硬件 16 格频道表（不写入）');
+    const issues: Array<{ slot: number; readFailed: boolean; diff: RegDiff[] }> = [];
+    /** 当前频道在硬件表里的 9 个开关位，直接显示给用户看 */
+    let curSwitches = '';
+    try {
+      for (let slot = 1; slot <= 16; slot++) {
+        updateBusySub(`读回 ${hwSlotName(slot)}（${slot}/16）`);
+        const tpl = getPresetTemplate(slot);
+        if (!tpl) continue;
+        const mods = tpl.modules as Record<string, boolean> | undefined;
+        const expected = buildUploadTable(withSwitchPlan(tpl.registers ?? {}, mods), slot, undefined, mods);
+        const hw = await bleManager.readToneTable(slot, 3000);
+        if (!hw) { issues.push({ slot, readFailed: true, diff: [] }); continue; }
+        const diff = diffTable(expected, hw);
+        if (diff.length) issues.push({ slot, readFailed: false, diff });
+        if (slot === activeSlotRef.current) {
+          const bit = (a: number) => { const v = hw.get(a); return v === undefined ? '?' : (v === 1 ? '关' : '开'); };
+          curSwitches = `过载${bit(42)} 箱头${bit(57)}/${bit(72)} 箱体${bit(107)} 合唱${bit(215)} 延迟${bit(221)} 混响${bit(224)}`;
+        }
+      }
+    } finally {
+      endBusy();
+    }
+    if (issues.length) {
+      setVerifyFromCheck(true);
+      setVerifyIssues(issues);
+      return true;
+    }
+    notifyOk(
+      `硬件 16 格频道表与 App 完全一致` +
+      (curSwitches ? ` · 当前 ${hwSlotName(activeSlotRef.current)} 表内：${curSwitches}` : ''),
+      { duration: 12000 },
+    );
+    return true;
+  }, [t]);
 
   /**
    * ★ v6.2 连接后完整恢复 UI 到硬件当前频道的音色（本地镜像 → UI，不写硬件）：
@@ -2772,6 +2755,8 @@ export default function Index() {
                 onUploadAllGroups={handleUploadAllLocalGroups}
                 /* ★ 2026-11-17 v4.24：恢复出厂音色（下发冻结的出厂16档，不读当前库） */
                 onRestoreFactory={handleRestoreFactory}
+                /* ★ 2026-12-08：只读核对硬件 16 格频道表 */
+                onVerifyTables={handleVerifyTables}
               />
             </div>
           )}
@@ -2838,12 +2823,18 @@ export default function Index() {
             }}>
               <div style={{ padding: '14px 16px 8px' }}>
                 <div style={{ fontSize: 14, fontWeight: 800, color: '#F08A8A', letterSpacing: '0.02em' }}>
-                  {lang === 'zh' ? '上传校验未通过' : 'Upload check failed'}
+                  {verifyFromCheck
+                    ? (lang === 'zh' ? '硬件频道表与 App 不一致' : 'Device tables differ from the app')
+                    : (lang === 'zh' ? '上传校验未通过' : 'Upload check failed')}
                 </div>
                 <div style={{ marginTop: 5, fontSize: 11, lineHeight: 1.55, color: '#c2c9d6' }}>
-                  {lang === 'zh'
-                    ? '已自动重发 2 轮，仍有以下参数与 App 保存的值不一致。请重试上传；若每次都一样，把这几条发我。'
-                    : 'Retried twice. These registers still differ from the values saved in the app.'}
+                  {verifyFromCheck
+                    ? (lang === 'zh'
+                      ? '以下是从硬件读回的频道表里，与 App 记录不一样的参数（本次只读，没有写入）。请把这几条发我。'
+                      : 'Read-only check. These table entries on the device differ from the app.')
+                    : (lang === 'zh'
+                      ? '已自动重发 2 轮，仍有以下参数与 App 保存的值不一致。请重试上传；若每次都一样，把这几条发我。'
+                      : 'Retried twice. These registers still differ from the values saved in the app.')}
                 </div>
               </div>
               <div style={{ flex: 1, overflowY: 'auto', padding: '0 16px 8px' }}>
@@ -3042,6 +3033,9 @@ export default function Index() {
         </div>
       </div>
     )}
+
+    {/* ── 新版本提示（★ 2026-12-08）：自己检测，没有新版本时不渲染 ── */}
+    <UpdatePrompt lang={lang === 'zh' ? 'zh' : 'en'} />
 
     {/* ── Full-screen PDF viewer ── */}
     {fullScreenPdf && (

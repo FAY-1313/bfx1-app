@@ -32,8 +32,10 @@ export const WRITE_PROFILE: WriteProfile = 'standard';
  *   查表法没有比较表达式，两种档位都安全。
  */
 const PROFILES: Record<WriteProfile, { ea: number; eb: number; slow: number; slow72: number }> = {
-  ea5ms:    { ea: 5,  eb: 5, slow: 5,  slow72: 5 },     // 提速实验版
-  standard: { ea: 20, eb: 5, slow: 50, slow72: 150 },   // 原厂节奏（回退档）
+  ea5ms:    { ea: 5,  eb: 10, slow: 5,  slow72: 5 },    // 提速实验版
+  /* ★★★ 2026-12-09（固件文档 §五）：**EB 间隔必须 ≥ 10 ms** ——
+     固件命令队列只有 16 槽、每 10 ms 最多消费 8 条，发得更快会丢最旧的帧。eb 不要再调回 5。 */
+  standard: { ea: 20, eb: 10, slow: 50, slow72: 150 },  // 原厂节奏（回退档）
 };
 
 const P = PROFILES[WRITE_PROFILE];
