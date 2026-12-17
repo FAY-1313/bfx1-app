@@ -109,9 +109,13 @@ function PdfViewer({ file }: { file: string }) {
         )}
       </div>
       {/* Canvas area — scrollable with full bidirectional access, landscape sizes wrapper to rotated dims */}
+      {/* ★ 2026-12-08：去掉 alignItems / justifyContent 居中，改成内层 margin:auto。
+          flex 居中在内容比容器大时会把溢出的**左侧 / 上方**裁到滚动范围之外 ——
+          放大到 125% 以上，页面左边和顶部就再也滚不出来了。auto 外边距在放得下时照样居中，
+          放不下时退化为从左上角开始，可以完整滚动。 */}
       <div ref={containerRef} style={{
         flex: 1, overflow: 'auto', padding: 4,
-        display: 'flex', alignItems: 'center', justifyContent: 'center',
+        display: 'flex',
       }}>
         {loading && <div style={{ color: '#ccc', padding: 40, fontSize: 13 }}>{t('preset.loading')}</div>}
         {error && <div style={{ color: '#f88', padding: 40, fontSize: 13, textAlign: 'center' }}>{error}</div>}
@@ -121,7 +125,7 @@ function PdfViewer({ file }: { file: string }) {
           height: landscape && canvasCssW ? canvasCssW + 16 : 'auto',
           display: 'flex', alignItems: 'center', justifyContent: 'center',
           flexShrink: 0,
-          minWidth: landscape ? undefined : '100%',
+          margin: 'auto',
         }}>
           <canvas ref={canvasRef} style={{
             display: loading || error ? 'none' : 'block',
@@ -139,14 +143,24 @@ const pdfBtnStyle: React.CSSProperties = {
   border: 'none', color: '#F2F4F8', cursor: 'pointer', fontSize: 13,
 };
 
+/* ★ 2026-12-08：渲染防串页。连点翻页 / 缩放时，上一页还没画完下一次渲染就开始了，
+   pdf.js 会报「同一画布不能同时渲染」，或者慢的那次后画完、把旧页盖在新页上。
+   每次渲染发一个序号：过期的不再动画布；正在画的任务先 cancel。 */
+let renderSeq = 0;
+let activeRenderTask: any = null;
+
 function renderPage(
   num: number, doc: any, canvasRef: React.RefObject<HTMLCanvasElement | null>,
   zoomPercent: number, landscape: boolean, containerW: number, containerH: number,
   onDone?: (cssW: number, cssH: number) => void,
 ) {
+  const seq = ++renderSeq;
   doc.getPage(num).then((page: any) => {
+    if (seq !== renderSeq) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
+    try { activeRenderTask?.cancel(); } catch { /* ignore */ }
+    activeRenderTask = null;
     const dpr = window.devicePixelRatio || 1;
     const vp = page.getViewport({ scale: 1.0 });
     const availW = landscape ? (containerH - 16) : (containerW - 16);
@@ -161,8 +175,13 @@ function renderPage(
     canvas.style.height = cssH + 'px';
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    page.render({ canvasContext: ctx, viewport }).promise.then(() => onDone?.(cssW, cssH));
-  }).catch(() => onDone?.(0, 0));
+    const task = page.render({ canvasContext: ctx, viewport });
+    activeRenderTask = task;
+    task.promise.then(() => {
+      if (activeRenderTask === task) activeRenderTask = null;
+      if (seq === renderSeq) onDone?.(cssW, cssH);
+    }).catch(() => { /* 被 cancel 的任务会 reject，属正常 */ });
+  }).catch(() => { if (seq === renderSeq) onDone?.(0, 0); });
 }
 
 export default PdfViewer;

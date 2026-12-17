@@ -10,6 +10,7 @@
  *   · 导出自定义模块：进「自定义」组，固定音色、不可再调，每类上限 5 个
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useOverlay } from '../hooks/useOverlay';
 import {
   parsePEQData, buildPEQData,
   PEQ_FREQ_TABLE, PEQ_Q_TABLE, PEQ_S_TABLE,
@@ -488,6 +489,10 @@ export default function DebugPanelV2({
   const [exporting, setExporting] = useState(false);
   const [paramScope, setParamScope] = useState<'current' | 'all' | null>(null);
   const [paramBusy, setParamBusy] = useState(false);
+  /* ★ 2026-12-08：两个子弹窗接安卓返回键（先关弹窗，再按才退出工程模式）。
+     工程面板本身已由主壳屏蔽首页，这里只登记返回键。 */
+  useOverlay(exporting, () => setExporting(false), { block: false });
+  useOverlay(!!paramScope, () => { if (!paramBusy) setParamScope(null); }, { block: false });
   const [name, setName] = useState('');
   const [msg, setMsg] = useState('');
   const [engSnaps, setEngSnaps] = useState<EngSnapStore>(readEngSnaps);
@@ -736,7 +741,8 @@ export default function DebugPanelV2({
         height: 46, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 8,
         padding: '0 10px', borderBottom: '1px solid #262C36', background: '#2a2f37',
       }}>
-        <div onPointerUp={onClose} role="button" aria-label="返回" style={{ width: 34, height: 34, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 19, color: '#C6CCD6', cursor: 'pointer' }}>‹</div>
+        {/* 2026-12-08：onPointerUp → onClick。抬手瞬间面板就卸载，随后的 click 落到正下方的顶栏 LOGO 上（= 切换深 / 灰底板） */}
+        <div onClick={onClose} role="button" aria-label="返回 / Back" style={{ width: 34, height: 34, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 19, color: '#C6CCD6', cursor: 'pointer' }}>‹</div>
         <div style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.15 }}>
           <span style={{ fontSize: 11.5, fontWeight: 800, letterSpacing: 1.6 }}>ENGINEERING</span>
           <span style={{ fontSize: 10.5, color: '#707A89', letterSpacing: .8 }}>工程模式</span>
@@ -992,7 +998,7 @@ export default function DebugPanelV2({
           连同频响计算、位置存档、避让测量一起移除 —— 工程模式不再有浮窗。 */}
 
       {paramScope && (
-        <div onPointerUp={(e) => { if (e.target === e.currentTarget && !paramBusy) setParamScope(null); }}
+        <div onClick={(e) => { if (e.target === e.currentTarget && !paramBusy) setParamScope(null); }}
           style={{ position: 'absolute', inset: 0, zIndex: 22, background: 'rgba(4,5,7,.76)', backdropFilter: 'blur(6px)', WebkitBackdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
           <div style={{
             width: '100%', borderRadius: 16, padding: '15px 15px 13px',
@@ -1052,7 +1058,7 @@ export default function DebugPanelV2({
 
       {/* 导出弹窗 */}
       {exporting && (
-        <div onPointerUp={(e) => { if (e.target === e.currentTarget) setExporting(false); }}
+        <div onClick={(e) => { if (e.target === e.currentTarget) setExporting(false); }}
           style={{ position: 'absolute', inset: 0, zIndex: 20, background: 'rgba(4,5,7,.72)', backdropFilter: 'blur(6px)', WebkitBackdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
           <div style={{
             width: '100%', borderRadius: 16, padding: '15px 15px 13px',

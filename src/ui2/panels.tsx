@@ -147,7 +147,7 @@ export function OdPanel(p: PanelProps) {
 export function BoostPanel(p: PanelProps) {
   return (
     <PedalShell theme={THEMES.boost} on={p.on} onFootswitch={p.onToggle}
-      note="PGA 输入增益 · 0–10 档 · 3 dB/档 = 0…+30 dB · 无寄存器（走 I2C）">
+      note="PGA 输入增益 · 0–7 档 · 3 dB/档 = 0…+21 dB · 无寄存器（走 I2C）">
       <div style={{ display: 'flex', justifyContent: 'center' }}>
         <Knob label="BOOST" spec={SPECS.BOOST_LEVEL} size="xl"
           value={p.values[-1] ?? SPECS.BOOST_LEVEL.def}
@@ -156,7 +156,7 @@ export function BoostPanel(p: PanelProps) {
       </div>
       <div style={{ fontSize: 11, color: '#79818f', textAlign: 'center', lineHeight: 1.6 }}>
         ★ v8 已把 PGA 从箱头移出 —— 本模块接管它<br />
-        0 = 直通（0 dB）· 10 = +30 dB
+        0 = 直通（0 dB）· 7 = +21 dB
       </div>
     </PedalShell>
   );

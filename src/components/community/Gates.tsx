@@ -13,18 +13,21 @@ import LoginForm from './LoginForm';
 import type { Account } from '../../services/account';
 
 
-export function ConnectGate({ onConnect, connecting, onClose }: {
+export function ConnectGate({ onConnect, connecting, onClose, lang = 'zh' }: {
   onConnect: () => void;
   connecting?: boolean;
   onClose: () => void;
+  /** ★ 2026-12-08（D-03）：补齐语言，原来这一页全部写死中文 */
+  lang?: string;
 }) {
+  const zh = lang !== 'en';
   return (
     <div style={{ position: 'absolute', inset: 0, background: C.bg, display: 'flex', flexDirection: 'column', zIndex: 5 }}>
       <div style={{ height: 52, display: 'flex', alignItems: 'center', gap: 4, padding: '0 8px', flexShrink: 0 }}>
-        <button onClick={onClose} style={{ width: 42, height: 42, borderRadius: 12, border: 'none', background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <button onClick={onClose} aria-label={zh ? '返回' : 'Back'} style={{ width: 42, height: 42, borderRadius: 12, border: 'none', background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <IconBack />
         </button>
-        <span style={{ fontSize: 14, fontWeight: 750, color: C.text, fontFamily: C.font }}>音色社区</span>
+        <span style={{ fontSize: 14, fontWeight: 750, color: C.text, fontFamily: C.font }}>{zh ? '音色社区' : 'TONE COMMUNITY'}</span>
       </div>
 
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '0 34px 60px' }}>
@@ -40,11 +43,16 @@ export function ConnectGate({ onConnect, connecting, onClose }: {
         </div>
 
         <div style={{ fontSize: 16, fontWeight: 800, color: C.text, fontFamily: C.font, marginBottom: 10, letterSpacing: '0.02em' }}>
-          先连接 BFX1 设备
+          {zh ? '先连接 BFX1 设备' : 'Connect your BFX1 first'}
         </div>
         <div style={{ fontSize: 11.5, color: C.text3, fontFamily: C.font, lineHeight: 1.85, textAlign: 'center', maxWidth: 280 }}>
-          社区里的音色要直接试给你的箱子听，所以要先连上设备。<br />
-          未连接时社区不联网、不缓存任何数据。
+          {zh
+            ? '社区里的音色要直接试给你的箱子听，所以要先连上设备。'
+            : 'Community tones are auditioned straight on your amp, so a device has to be connected first.'}
+          <br />
+          {zh
+            ? '未连接时社区不联网、不缓存任何数据。'
+            : 'While disconnected, the community stays offline and caches nothing.'}
         </div>
 
         <button onClick={onConnect} disabled={connecting} style={{
@@ -52,12 +60,12 @@ export function ConnectGate({ onConnect, connecting, onClose }: {
           background: connecting ? 'rgba(240,111,33,0.16)' : C.brand, border: 'none',
           color: connecting ? C.brand : '#3b281c', fontSize: 13, fontWeight: 800,
           fontFamily: C.font, letterSpacing: '0.06em',
-        }}>{connecting ? '正在连接…' : '连接设备'}</button>
+        }}>{connecting ? (zh ? '正在连接…' : 'CONNECTING…') : (zh ? '连接设备' : 'CONNECT DEVICE')}</button>
 
         <button onClick={onClose} style={{
           marginTop: 12, height: 40, padding: '0 18px', borderRadius: 11, cursor: 'pointer',
           background: 'transparent', border: 'none', color: C.text3, fontSize: 11.5, fontWeight: 600, fontFamily: C.font,
-        }}>先回音色页</button>
+        }}>{zh ? '先回音色页' : 'Back to tone page'}</button>
       </div>
 
       <style>{`@keyframes cmPulse{0%{transform:scale(.72);opacity:.9}70%{transform:scale(1.18);opacity:0}100%{opacity:0}}`}</style>
@@ -94,19 +102,25 @@ export function LoginScreen({
   /* ★★ 2026-11-17（v4.22 · 恢复原有状态）：不再用 visualViewport 动态贴合。
      键盘弹出时 vp.height 骤减 → 整页高度收缩 → 装饰/标题被挤压变形（用户报「遮挡非输入区」）。
      改回稳定的 fixed inset:0 覆盖（吃安全区），键盘弹出只让内部表单区可滚动，页面本身不收缩。 */
+  /* ★ 2026-12-08（D-15）：遮罩改为 inset:0 铺满整屏、自带页面底色，安全区用内边距让出。
+     以前是 top/bottom 直接缩进安全区 —— 刘海和 Home 指示条那两段露出的是下面首页的底色，
+     与登录页（装饰渐变压暗后）不一致，上下各一条色带。 */
+  const zh = lang !== 'en';
   const sTop = "var(--sa-top, 0px)";
-  const sBottom = "var(--sa-bottom, 0px)";
   const overlay = (
     <div
       style={{
-        position: 'fixed', left: 0, right: 0, top: sTop, bottom: sBottom,
+        position: 'fixed', inset: 0, boxSizing: 'border-box',
+        paddingTop: sTop, paddingBottom: 'var(--sa-bottom, 0px)',
+        paddingLeft: 'var(--sa-left, 0px)', paddingRight: 'var(--sa-right, 0px)',
         background: C.bg, display: 'flex', flexDirection: 'column',
         overflow: 'hidden', zIndex: 4000,
       }}
     >
       {decor && (
         <>
-          <div style={{ position: 'absolute', top: 52, left: 12, right: 12, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, opacity: 0.16, filter: 'blur(7px)' }}>
+          {/* 装饰层是 absolute，相对遮罩的 padding box 定位 —— 渐变铺进安全区，音色墙让出刘海 */}
+          <div style={{ position: 'absolute', top: `calc(${sTop} + 52px)`, left: 12, right: 12, display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, opacity: 0.16, filter: 'blur(7px)' }}>
             {cells.map((i) => (
               <div key={i} style={{
                 height: 92, borderRadius: 14, border: `1px solid ${C.line2}`,
@@ -119,7 +133,7 @@ export function LoginScreen({
       )}
 
       <div style={{ position: 'relative', height: 52, display: 'flex', alignItems: 'center', gap: 4, padding: '0 8px', flexShrink: 0 }}>
-        <button onClick={onClose} style={{ width: 42, height: 42, borderRadius: 12, border: 'none', background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <button onClick={onClose} aria-label={zh ? '返回' : 'Back'} style={{ width: 42, height: 42, borderRadius: 12, border: 'none', background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <IconBack />
         </button>
         <span style={{ fontSize: 14, fontWeight: 750, color: C.text, fontFamily: C.font }}>{title}</span>
@@ -130,8 +144,8 @@ export function LoginScreen({
         style={{
           position: 'relative', flex: 1, minHeight: 0,
           display: 'flex', flexDirection: 'column', justifyContent: 'flex-start',
-          /* ★ 2026-11-17：overlay 已减去 --sa-bottom，这里不再叠加 env()，
-             否则键盘/底部会多留一倍空白。 */
+          /* ★ 2026-11-17：安全区由外层遮罩统一让出（2026-12-08 起是遮罩的 padding），
+             这里不再叠加 env()，否则键盘/底部会多留一倍空白。 */
           padding: '8px 20px 24px',
           overflowY: 'auto', WebkitOverflowScrolling: 'touch',
         }}
@@ -154,7 +168,7 @@ export function LoginScreen({
 export function LoginLock({ onLoggedIn, onClose, lang = 'zh' }: { onLoggedIn: () => void; onClose: () => void; lang?: string }) {
   return (
     <LoginScreen
-      title="音色社区"
+      title={lang === 'en' ? 'TONE COMMUNITY' : '音色社区'}
       decor
       lang={lang}
       subtitle={lang === 'en'

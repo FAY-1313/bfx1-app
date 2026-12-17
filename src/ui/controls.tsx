@@ -8,6 +8,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDownIcon } from 'lucide-react';
 import { theme } from '../theme';
+import { useOverlay } from '../hooks/useOverlay';
 
 const FONT = '"Barlow-Regular_2",sans-serif';
 const BORDER = `1px solid var(--bfx-border, #3a3b40)`;
@@ -183,6 +184,9 @@ export function DropMenu({ value, onChange, options, accent = 'rgba(255,255,255,
   disabled?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
+  /* ★ 2026-12-08：下拉菜单是 portal 到 body 的独立浮层。以前菜单开着时按安卓返回键，
+     下面的面板被关掉、菜单却留在屏幕上成了「孤儿」。接入弹层栈后返回键先收起菜单。 */
+  useOverlay(open, () => setOpen(false), { block: false });
   const barRef = React.useRef<HTMLDivElement>(null);
   const ddRef = React.useRef<HTMLDivElement>(null);
   // 弹层是否可显示: 打开后先 hidden 占位, 等坐标稳定 (双 rAF 后) 才置可见,

@@ -34,13 +34,9 @@ import { CAB_SETS } from './_def/cabinetDef';
 import { TONE25_CABS, TONE25_HEADS } from './_def/tone25';
 import { PRESETS25, type Preset25Spec } from './_def/presets25';
 import { HW_HEAD_BASE_REGS, HW_CAB_BANDS } from './_def/presets25HwFrozen';
-import { buildLocalBank2026Seeds, buildMyToneBank2026 } from './localBank2026';
+import { buildMyToneBank2026 } from './localBank2026';
 import { CABINET_PEQ } from '../data/cabinetPeqData';
-/* ★★★ 2026-10-31（用户拍板·第二次修正）：预设库 16 格 = **固件出厂 16 档**，
- *   寄存器与模块开关逐条取自 data/firmwareBank.ts（= 固件 tone_channels_v1.c）。
- *   本地库（LOCAL_BANK_TONES）是另一套独立音色，⛔ 不要拿它覆盖预设库/固件。 */
-import { FW_BANK } from './firmwareBank';
-import type { FwChannel } from './firmwareBank';
+import { FACTORY_BANK_2026, factoryPresetToLocalPreset } from './factoryBank2026';
 import type { LocalPreset } from '../services/localPresets';
 import { loadLocalBank, saveLocalBankItem, saveBankSlot, replaceLocalBankForSeeds, loadBankSlots, LOCAL_BANK_CLEARED_KEY } from '../services/localPresets';
 import type { PlayMode } from '../data/pedalData';
@@ -618,51 +614,6 @@ export function makeBypassPreset(first: LocalPreset | undefined): LocalPreset {
 }
 
 /**
- * ★★★ 2026-10-31（用户拍板·第二次修正）：**预设库 16 格 = 固件出厂 16 档**。
- *
- *   1a–1d 线材直通四档 / 2a–2d AC15 / 3a–3d IIC+ / 4a–4d SVT
- *   —— 寄存器与模块开关逐条取自 data/firmwareBank.ts（= 固件 tone_channels_v1.c），
- *   所以「App 点一格」与「设备开机落在该频道」是同一个音色。
- *
- *   骨架（子型号名 / 旋钮归一值）仍由 buildTone(V10_TONES) 提供，只负责界面显示；
- *   真正下发的是 FW_BANK 的 117 条寄存器。界面旋钮位置与固件参数的细微差异不影响发声。
- *
- *   ⛔ 本地库是另一套 16 个音色（Twin / JTM45 / 6505 / L4），不要拿它覆盖这里，
- *      也不要拿这里去覆盖本地库 —— 两边独立（用户 2026-10-31 明确要求）。
- */
-function buildFwPreset(ch: FwChannel, slot: number, skeleton?: LocalPreset): LocalPreset {
-  const registers: Record<number, number> = { ...ch.registers };
-  applyWhitelistPolicy(registers);
-  /* ★ 2026-11-16：253（限幅旁路）不在白名单里，会被上面的策略删掉 ——
-     A 组必须写 1、其余组写 0，所以这里按固件表把 253 补回来。 */
-  if (ch.registers[253] !== undefined) registers[253] = ch.registers[253];
-  if (skeleton) {
-    /* 2a–4d：沿用骨架的 subModels / knobValues（界面显示型号与旋钮位置），
-       但 modules 与 registers 一律用固件值 —— 声音以固件为准。 */
-    return {
-      ...skeleton,
-      slot,
-      name: ch.name,
-      nameEn: ch.name,
-      modules: { ...ch.modules },
-      registers,
-    };
-  }
-  /* 1a–1d：线材档没有箱头/箱体型号，subModels 留空 */
-  return {
-    slot,
-    name: ch.name,
-    nameEn: ch.name,
-    playMode: 'guitar' as PlayMode,
-    modules: { ...ch.modules },
-    subModels: {},
-    knobValues: {},
-    registers,
-    savedAt: Date.UTC(2026, 9, 31),
-  };
-}
-
-/**
  * 25+25 过渡预设：直接使用新数据层的 baseRegs，不经过旧 ampHeadDef / CAB_SETS。
  *
  * 只有 amp / cab 两个模块开启；空间类全旁路，避免旧预设的 FX 参数残留。
@@ -725,17 +676,8 @@ function buildPreset25(spec: Preset25Spec): LocalPreset {
 }
 
 export function buildBuiltinPresets(): LocalPreset[] {
-  /* ★★★ 2026-10-31（用户拍板·第二次调整）：**2a–4d 重新由箱头定义实时生成**。
-   *
-   *   原因：这一轮改了箱头（N8 第 9 段 130 Hz 提厚、JTM45 去闷、统一音量规则），
-   *   若预设仍读固定表 FW_BANK，新箱头永远进不到预设里 —— 用户听到的还是旧参数。
-   *
-   *   现在：
-   *     1a–1d = 线材直通四档，仍取 FW_BANK 前 4 条（固定寄存器，与箱头无关）；
-   *     2a–4d = buildTone(V10_TONES) 实时生成 → 自动带上新箱头 + 音量规则。
-   *   固件频道表由这次导出的结果重新生成（_verify/gen_channels_from_bank.py），
-   *   所以「App 预设库」与「固件 16 档」仍然逐条同源。 */
-  const cable = FW_BANK.slice(0, 4).map((ch, i) => buildFwPreset(ch, i + 1));
+  // 新安装的直通默认值与恢复出厂共用同一份快照。已有设备模板由 getPresetTemplate 优先读取。
+  const cable = FACTORY_BANK_2026.slice(0, 4).map(factoryPresetToLocalPreset);
   /* ★ 2026-11-15：2a–4d 改为 25+25 新数据层的过渡预设，不再走旧 V10_TONES。 */
   const base = PRESETS25.map(buildPreset25);                            /* 2a–4d */
   const list = [...cable, ...base];

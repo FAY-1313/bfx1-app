@@ -73,8 +73,10 @@ function TourCard({
           <span style={{ width: 6, height: 6, borderRadius: '50%', background: ACCENT, boxShadow: `0 0 6px ${ACCENT}`, flexShrink: 0 }} />
           <span style={{ fontSize: 14, fontWeight: 800, letterSpacing: '0.03em', fontFamily: '"Barlow-Regular_2",sans-serif', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{step.title}</span>
         </div>
-        <button onClick={onClose} title={labels.done}
-          style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.4)', cursor: 'pointer', fontSize: 16, lineHeight: 1, padding: '0 4px', flexShrink: 0 }}>×</button>
+        {/* 2026-12-08：可点区域 17×16 → 40×40（视觉大小不变，用负 margin 抵消，不改卡片布局） */}
+        <button onClick={onClose} title={labels.done} aria-label={labels.done}
+          style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.55)', cursor: 'pointer', fontSize: 18, lineHeight: 1, flexShrink: 0,
+            width: 40, height: 40, margin: '-12px -12px -12px 0', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0 }}>×</button>
       </div>
       {/* Body */}
       <div style={{ fontSize: 12.5, lineHeight: 1.68, color: 'rgba(255,255,255,0.82)', fontFamily: '"Barlow-Regular_2",sans-serif', whiteSpace: 'pre-line' }}>

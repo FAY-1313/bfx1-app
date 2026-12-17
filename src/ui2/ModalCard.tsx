@@ -64,11 +64,10 @@ export function ModalCard({
         position: 'absolute', inset: 0, zIndex,
         background: 'rgba(8,10,14,0.78)',
         display: 'flex', alignItems: 'center', justifyContent: 'center',
-        /* 安全区：即使 #root 已有 padding，浮层在极端机型上仍可能贴边 */
-        paddingTop: 'max(10px, env(safe-area-inset-top))',
-        paddingBottom: 'max(10px, env(safe-area-inset-bottom))',
-        paddingLeft: 'max(10px, env(safe-area-inset-left))',
-        paddingRight: 'max(10px, env(safe-area-inset-right))',
+        /* ★ 2026-12-08：固定 10px。这个遮罩是 absolute 的、活在 #root 的安全区 padding **之内**，
+           以前这里又用 env(safe-area-inset-*) 再让一次 —— 带刘海 / Home 条的 iPhone 上
+           面板上下各白白少掉 59 / 34px，内容被迫滚动。 */
+        padding: 10,
         ...overlayStyle,
       }}
     >
@@ -89,7 +88,9 @@ export function ModalCard({
 export function ModalBody({ children, style }: { children: ReactNode; style?: CSSProperties }) {
   return (
     <div
-      className="no-scrollbar"
+      /* bfx-modal-body：子元素一律不压缩（index.css）。内容放不下时应当滚动，
+         而不是把「上一组」之类的按钮压扁到 25px 高。 */
+      className="no-scrollbar bfx-modal-body"
       style={{
         flex: 1, minHeight: 0,
         overflowY: 'auto', overflowX: 'hidden',

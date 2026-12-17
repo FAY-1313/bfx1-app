@@ -127,7 +127,10 @@ export function QuickCard({
     </>
   );
   return (
-    <section className={`t3card t3quick ${variant}${on ? ' on' : ''}${muteHead && muted ? ' is-muted' : ''}`}>
+    <section
+      className={`t3card t3quick ${variant}${on ? ' on' : ''}${muteHead && muted ? ' is-muted' : ''}`}
+      data-tour={muteHead ? 'master-card' : undefined}
+    >
       {onToggle ? (
         <button
           type="button"
@@ -177,11 +180,12 @@ export interface PedalCardProps {
 }
 
 export function PedalCard({
-  lang, title, variant, accent, row, values, on,
+  lang, family, title, variant, accent, row, values, on,
   onToggle, onOpenPicker, onKnobChange, onKnobCommit,
 }: PedalCardProps) {
   return (
-    <section className={`t3card t3pedal ${variant}${on ? ' on' : ''}`}>
+    /* data-tour：开机教程的高亮锚点（fx-compressor / fx-overdrive） */
+    <section className={`t3card t3pedal ${variant}${on ? ' on' : ''}`} data-tour={`fx-${family}`}>
       <div className="t3card-head">
         <button
           type="button"

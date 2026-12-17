@@ -3,6 +3,7 @@
  * 检测与云端表结构见 services/appUpdate.ts。
  */
 import React, { useEffect, useState } from 'react';
+import { useOverlay } from '../hooks/useOverlay';
 import { SURF, TXT, LINE, BRAND } from '../ui2/tokens';
 import { checkAppUpdate, skipUpdate, openUpdate, type UpdateInfo } from '../services/appUpdate';
 
@@ -20,6 +21,15 @@ const UpdatePrompt: React.FC<{ lang: 'zh' | 'en' }> = ({ lang }) => {
     }, CHECK_DELAY_MS);
     return () => { alive = false; window.clearTimeout(t); };
   }, []);
+
+  /* ★ 2026-12-08：接入弹层栈。普通更新：安卓返回键 = 「稍后」；
+     强制更新：这一层不吃返回键（返回 false），交给主壳弹「退出」框 —— 用户至少能退出 App。
+     打开期间顺带屏蔽首页（以前只靠遮罩挡）。 */
+  useOverlay(!!info, () => {
+    if (!info || info.force) return false;
+    skipUpdate(info);
+    setInfo(null);
+  });
 
   if (!info) return null;
 

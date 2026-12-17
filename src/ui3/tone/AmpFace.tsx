@@ -43,8 +43,12 @@ export default function AmpFace({
           className={`t3amp25-link${linked ? ' on' : ''}`}
           onClick={onToggleLink}
           aria-pressed={linked}
-          aria-label={linked ? '取消箱头箱体关联' : '关联箱头箱体'}
-          title={linked ? '箱头/箱体已关联 · 点击取消' : '箱头/箱体未关联 · 点击关联'}
+          aria-label={lang === 'en'
+            ? (linked ? 'Unlink amp and cab' : 'Link amp and cab')
+            : (linked ? '取消箱头箱体关联' : '关联箱头箱体')}
+          title={lang === 'en'
+            ? (linked ? 'Amp / cab linked · tap to unlink' : 'Amp / cab not linked · tap to link')
+            : (linked ? '箱头/箱体已关联 · 点击取消' : '箱头/箱体未关联 · 点击关联')}
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M10 13a5 5 0 0 0 7.1.1l2-2a5 5 0 0 0-7.1-7.1l-1.1 1.1" />

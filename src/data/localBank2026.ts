@@ -14,8 +14,8 @@ import { peqAdjustGain } from './peqCodec';
  *
  * ★ 2026-11-16（用户拍板，第二版）：
  *   1 组 = **直通四档**；箱头/箱体/效果器全部旁路。
- *          ★ 2026-12-08：1a 全旁路，1b–1d = 压缩器 + 激励器三档音量（1ST OD 四档都关）。
- *   2 组 = US CLEAN 85（美式 2x12 清音平台）
+ *          1a–1d 只用输入 PGA 区分，依次 +3、+6、+9、+12 dB。
+ *   2 组 = US TIGHT 100
  *   3 组 = BRIT PLEXI 100 + BRIT TALL 4x12（马歇尔箱头/箱体）
  *   4 组 = US BASS 300（贝斯 8x10）
  *   · 2/3 组都是 CLEAN / CHORUS / RHYTHM / LEAD 四档，箱头两级 DRIVE
@@ -73,31 +73,27 @@ export interface LocalGroup {
 }
 
 /* ══════════════════════════════════════════════════════════════════
- * 第 1 组：线材直通（A 组四档）
- *
- * ★★ 2026-11-16 第三次修版（以用户提供的固件文档为准）
- *   来源：`BFX1_频道1_A组_四档开机下发参数.docx`
- *        对应固件 tone_channels_v1.c 的 chf_A1 ~ chf_A4（2026-11-13 构建）。
- *
- *   与旧实现的差别（旧版是错的，用户听到「加载不对」就是这里）：
- *     · A 组开机只下发 **23 帧**（位图选中的 24 个地址，260 被固件跳过），
- *       不是整张 117 条表；箱体段 108–142 不在关键帧内，**不要写**。
- *     · 固件自带的 A2–A4 是 1ST OD 启用（42=0）、靠 45/46/49/56 区分线材听感；
- *       ★ 2026-12-08 起**恢复出厂音色不再这样做**（见下方 A_GROUP_VARIANTS 的说明）。
- *     · 固件自带四档 PGA 激励都是 0 dB（0x10，走 I2C，不在寄存器表里）。
- *     · 253（限幅旁路）：**1 组固定 = 1**，其余组 = 0（换组时必须写）。
+ * 第 1 组使用原 1a 的直通参数，所有效果旁路。四档上传时补齐的 117 条
+ * 寄存器完全相同，PGA 通过 EB 类型 3 单独保存。不要用压缩补偿或输出电平
+ * 制造档位差异。组内快切由固件处理。
+ * 修改后运行 tools/gen_factory_bank.sh 更新恢复用快照。
  * ══════════════════════════════════════════════════════════════════ */
 const A_GROUP_COMMON: Record<number, number> = {
   0: 0x1,        // 噪声门旁路
   1: 0x3,        // 噪声门/输入
-  7: 0x1,        // 输入链路旁路位
+  7: 0x1,        // 压缩器旁路
+  42: 0x1,       // 1ST OD 旁路
   44: 0x50A781D6,
+  45: 0x50A78A6F,
+  46: 0xC1882540,
   47: 0x50A78AE7,
+  49: 0x8,
   50: 0x32,
   51: 0x114,
   53: 0x50A781D6,
   54: 0xC1384430,
   55: 0x50A78A6F,
+  56: 0x5106EAEA,
   57: 0x1,       // DIST（箱头）旁路
   72: 0x1,       // 2ND OD（箱头）旁路
   107: 0x1,      // 箱体开关（关）
@@ -109,75 +105,31 @@ const A_GROUP_COMMON: Record<number, number> = {
   261: 0x32,     // M1 输出 50
 };
 
-/* ══════════════════════════════════════════════════════════════════
- * ★★★ 2026-12-08（用户拍板）：第 1 组**不再用 1ST OD 区分音色**。
- *
- *   用户原话：「恢复出厂音色里面，先关闭第一组的 1ST OD，不再使用这组参数来做音色区分。
- *             使用压缩器 + 激励器，做不同音量区分即可，依然是 1A 直通，全部 BYPASS，
- *             其他三个不同的音量搭配即可。」
- *
- *   · 四档的 1ST OD 全部旁路（42 = 1），OD 段系数四档相同（都用原 A1 的值，旁路后不起作用）；
- *   · 1a DIRECT：全旁路，激励 0 dB —— 与之前完全一样；
- *   · 1b / 1c / 1d：压缩器 LA-2A + 激励器，音量逐级 +3 dB（+3 / +6 / +9 dB，用户当天改定）。
- *
- * ★★★ 2026-12-09（用户报障「1 组没有做快切：组内切换和跨组一样慢」）：
- *   上一版三档**只差激励档位**（1 / 2 / 3 档）。激励器是 ES8311 的 PGA，不在固件 117 条频道表里，
- *   于是 1b / 1c / 1d 三张表**一条不差** —— 固件在 E9 提交时按相邻两张表的差异重算快切表，
- *   差异为 0 的这两条边（1b↔1c、1c↔1d）是全 16 档里唯一没有差异的；2–4 组每一对相邻档都有差异，
- *   它们的组内切换都是快的。（固件源码不在手里，「差异为 0 就退回全量」是按现象推的，未经固件方确认。）
- *
- *   现在把音量差放进表里：三档激励器同为 1 档（+3 dB），差的那部分交给压缩器补偿增益（reg 13，1 dB / 格）：
- *       1b = 激励 +3 dB · 压缩增益 2 dB（LA-2A 型号默认）      → +3 dB
- *       1c = 激励 +3 dB · 压缩增益 5 dB（比 1b 多 3 dB）        → +6 dB
- *       1d = 激励 +3 dB · 压缩增益 8 dB（比 1b 多 6 dB）        → +9 dB
- *   相邻档各有 1 条差异（reg 13），1a ↔ 1b / 1d 仍是压缩开关 + 压缩参数那几条。
- *   ⚠️ 改完要重新生成 factoryBank2026.ts：tools/gen_factory_bank.sh
- * ══════════════════════════════════════════════════════════════════ */
-/** 1ST OD 段四档共用的 5 条：42 = 1（旁路）+ 原 A1 的系数 */
-const A_GROUP_OD_OFF: Record<number, number> = {
-  42: 0x1, 45: 0x50A78A6F, 46: 0xC1882540, 49: 0x8, 56: 0x5106EAEA,
-};
+// PGA 每档 3 dB，旧存档按档位除以 10 存储 BOOST。
+const DIRECT_PGA_LEVELS = [1, 2, 3, 4] as const;
 
-/** boost = 激励器归一值（0…1，×10 = 档位，3 dB / 档）；comp = 压缩器型号 id；
- *  compGainDb = 压缩器补偿增益（reg 13，0…12 dB），不给 = 型号默认 */
-const A_GROUP_VARIANTS: Array<{ name: string; comp?: string; boost?: number; compGainDb?: number }> = [
-  { name: 'DIRECT' },
-  { name: 'DIRECT +3dB', comp: 'la2a', boost: 0.1 },
-  { name: 'DIRECT +6dB', comp: 'la2a', boost: 0.1, compGainDb: 5 },
-  { name: 'DIRECT +9dB', comp: 'la2a', boost: 0.1, compGainDb: 8 },
-];
-
-function makePassthroughPreset(fwIndex: number, slot: number): LocalPreset {
-  const v = A_GROUP_VARIANTS[fwIndex];
-  const comp = v.comp ? COMP_MODELS.find((m) => m.id === v.comp) : undefined;
-  const boostOn = v.boost !== undefined && v.boost > 0;
-  const registers: Record<number, number> = {
-    ...A_GROUP_COMMON,
-    ...A_GROUP_OD_OFF,
-    /* 压缩器：整套型号参数 + 7 = 0（开）；不带压缩的档保持 A_GROUP_COMMON 里的 7 = 1 */
-    ...(comp ? { ...comp.regs, 7: 0 } : {}),
-    ...(comp && v.compGainDb !== undefined ? { 13: Math.max(0, Math.min(12, Math.round(v.compGainDb))) } : {}),
-  };
+function makePassthroughPreset(level: number, index: number): LocalPreset {
+  const slot = index + 1;
+  const name = `DIRECT +${level * 3}dB`;
   return {
     slot,
-    name: v.name,
-    nameEn: v.name,
+    name,
+    nameEn: name,
     playMode: 'guitar',
     modules: {
       'noise-gate': false,
-      boost: boostOn,        // 开 → 载入 / 上传时按 BOOST 档位写 PGA；关 → 0 dB
-      compressor: !!comp,
-      overdrive: false,      // ★ 2026-12-08：四档 1ST OD 全部旁路
+      boost: true,
+      compressor: false,
+      overdrive: false,
       'amp-head': false,
       cabinet: false,
       chorus: false,
       delay: false,
       reverb: false,
     },
-    /* 直通档没有箱头 / 箱体 / 过载型号；带压缩的档记压缩器型号，界面才能显示对的旋钮 */
-    subModels: comp ? { compressor: comp.id } : {},
-    knobValues: boostOn ? { boost: { BOOST: v.boost as number } } : {},
-    registers,
+    subModels: {},
+    knobValues: { boost: { BOOST: level / 10 } },
+    registers: { ...A_GROUP_COMMON },
     savedAt: Date.now() - (slot - 1),
   };
 }
@@ -384,15 +336,10 @@ export function makePreset(group: LocalGroup, tone: LocalTone, slot: number, sav
   };
 }
 
-/** Build the 16 local-bank seeds: group 1 = firmware cable passthrough, then three amp groups. */
+/** 出厂音色生成源。第 1 组为直通四档，后面三组为箱头音色。 */
 export function buildLocalBank2026Seeds(): LocalPreset[] {
-  const out: LocalPreset[] = [];
-  let slot = 1;
-  /* 1 组（1–4）= 固件 1a–1d 线材直通 */
-  for (let i = 0; i < 4; i++) {
-    out.push(makePassthroughPreset(i, slot));
-    slot++;
-  }
+  const out = DIRECT_PGA_LEVELS.map(makePassthroughPreset);
+  let slot = out.length + 1;
   /* 2–4 组（5–16）= 三套箱头平台 × 四档 */
   for (const group of GROUPS) {
     for (const tone of group.tones) {

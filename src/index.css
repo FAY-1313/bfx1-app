@@ -3,13 +3,11 @@
 
 @custom-variant dark (&:is(.dark *));
 
-@font-face {
-  font-family: "Barlow-Regular_2";
-  src: url("/fonts/Barlow-Regular_2.ttf") format("truetype");
-  font-weight: normal;
-  font-style: normal;
-  font-display: swap;
-}
+/* ★ 2026-12-08：原来这里有一条 @font-face 指向 /fonts/Barlow-Regular_2.ttf，
+   但仓库里从来没有这个文件（public/ 下没有 fonts 目录）—— 请求拿到的是 index.html，
+   每次启动控制台都报「Failed to decode downloaded font」，实际显示的一直是后备字体。
+   删掉这条规则不改变任何观感；各处的 font-family 名字保留，
+   以后补上字体文件时把 @font-face 加回来即可生效。 */
 
 @theme inline {
   --font-sans: var(--fontSans);
@@ -345,6 +343,27 @@ html, body, #root {
  *   padding 放在 #root 上（Index 根容器 height:100%），
  *   这样 absolute 面板也不会盖住安全区。 */
 html, body, #root { height: 100%; }
+
+/* ══════════ 弹层打开时屏蔽首页（★ 2026-12-08，说明见 src/services/overlayStack.ts）══════════
+ * data-block-tone：面板宿主里的面板打开 → 只屏蔽音色首页（顶栏 / 底栏仍可切面板）。
+ * data-block-all ：整屏弹层打开 → 顶栏 + 音色首页 + 底栏一起屏蔽。
+ * 属性在弹层关闭后还会保留 350ms，用来吞掉关闭那一次触摸剩下的 pointerup / click。
+ * 选择器带上 `*`：首页里有若干显式写了 pointer-events:auto 的子元素（箱头图上的旋钮槽、
+ * 顶栏 LOGO），只屏蔽容器的话它们仍然能点。 */
+html[data-block-all] [data-home-layer],
+html[data-block-all] [data-home-layer] *,
+html[data-block-tone] [data-home-layer="tone"],
+html[data-block-tone] [data-home-layer="tone"] * {
+  pointer-events: none !important;
+}
+
+/* Index 根容器：不允许产生任何滚动位移。
+ * overflow:hidden 的容器仍然可以被「输入框聚焦时滚入视野」之类的行为滚动，而且用户滚不回来
+ * （整个界面上移一截、顶栏被切掉）。clip 不产生可滚区域；不支持 clip 的旧系统回落到 hidden。 */
+.bfx-index-root { overflow: hidden; overflow: clip; }
+
+/* 弹窗卡片的滚动区（ui2/ModalCard.tsx 的 ModalBody）：子元素不参与 flex 压缩，放不下就滚 */
+.bfx-modal-body > * { flex-shrink: 0; }
 html, body { background: var(--bg-page); }
 #root {
   box-sizing: border-box;
@@ -719,14 +738,17 @@ input, textarea, [contenteditable="true"] {
  *   所以这里只需要给底板补一条规则 + 一条分隔线。 */
 :root[data-theme="grey"] .t3page {
   background-color: #4a4e55;
-  /* 原来的金属纹理 + 深色渐变在灰底上会发脏，灰模式下改成纯色片 */
-  background-image: none;
+  /* 原来的金属纹理 + 深色渐变在灰底上会发脏，灰模式下改成纯色片；
+     ★ 2026-12-08：只保留一层很淡的底板色（--bfx-page-tint-soft，没选过颜色时是透明） */
+  background-image: linear-gradient(var(--bfx-page-tint-soft, transparent), var(--bfx-page-tint-soft, transparent));
 }
 
 /* v4.32：音色页顶部那条 quick 条（NOISE / BOOST / MASTER）也并入同一个灰。
  * 它原来是「深色渐变 + 金属纹理」的两层 background，灰模式下直接换成纯色片；
  * 内部三张 quick 卡本来就是透明底，所以会自然透出这层灰。 */
 :root[data-theme="grey"] .t3sec-quick {
-  background: #4a4e55;
+  background:
+    linear-gradient(var(--bfx-page-tint-soft, transparent), var(--bfx-page-tint-soft, transparent)),
+    #4a4e55;
   border-bottom: 1px solid var(--bfx-bar-line, #5f646b);
 }

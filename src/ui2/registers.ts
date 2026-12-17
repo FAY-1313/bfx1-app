@@ -26,6 +26,7 @@
  * ⚠️ 本文件只做「UI 值 ↔ 寄存器值」换算；真正的发送走既有 bleService。
  */
 
+import { PGA_MAX_LEVEL } from '../services/protocol/frames';
 import { PEQ_FREQ_TABLE } from '../data/peqCodec';
 
 export interface RegSpec {
@@ -129,10 +130,8 @@ export const SPECS: Record<string, RegSpec> = {
 
   /* ══════════ 激励 BOOST（PGA，无寄存器）══════════
    * ★ v8 已把 PGA 从箱头移出 → 恢复为独立 BOOST 模块
-   * PGA 档位 0…10，3 dB/档 = 0…30 dB（bleService.pgaLevelToValue）
-   * ★ v73 核对：已是 min0/max10/step1 = 【11 档】，与旋钮 11 格刻度一一对应，无需改动。
-   * ★ 2026-10-17（用户要求）：UI 不再显示 +N dB 步进单位，只显示 0…10 档位号。 */
-  BOOST_LEVEL: { reg: 'PGA', min: 0, max: 10, step: 1, def: 0,
+   * 16 频道固件支持 0…7 档，每档 3 dB。 */
+  BOOST_LEVEL: { reg: 'PGA', min: 0, max: PGA_MAX_LEVEL, step: 1, def: 0,
     fmt: (v) => String(v) },
 
   /* ── 过载（ID 42–56）──

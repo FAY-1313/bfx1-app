@@ -7,7 +7,11 @@
  */
 
 // PGA Gain via I2C: header=0xED00, device=0x30, register=0x14
-// PGA levels: 0=0dB, 1=3dB, 2=6dB, 3=9dB, 4=12dB, 5=15dB, 6=18dB, 7=21dB, 8=24dB, 9=27dB, 10=30dB
+// 16 频道固件仅存 0x10–0x17。旧存档仍以 BOOST × 10 表示档位，不能按 7 重新缩放。
+export const PGA_MAX_LEVEL = 7;
+export function clampPgaLevel(level: number): number {
+  return Number.isFinite(level) ? Math.max(0, Math.min(PGA_MAX_LEVEL, Math.round(level))) : 0;
+}
 export const I2C_HEADER = 0xED;
 export const I2C_DEVICE = 0x30;
 export const I2C_REG_PGA = 0x14; // Register 0x14, bits[3:0] = PGA gain
@@ -28,9 +32,9 @@ export function buildI2CFrame(deviceAddr: number, regAddr: number, value: number
   return f;
 }
 
-/** PGA gain lookup: level 0-10 → register value */
+/** PGA gain lookup: level 0-7 → register value */
 export function pgaLevelToValue(level: number): number {
-  return 0x10 | (Math.max(0, Math.min(10, Math.round(level))) & 0x0F);
+  return 0x10 + clampPgaLevel(level);
 }
 
 // ─── Checksum ───────────────────────────────────────────────────────

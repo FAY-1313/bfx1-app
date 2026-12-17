@@ -6,7 +6,7 @@ import { notifyOk, notifyErr, notifyInfo, notifyDebug, setNotifyDebugMode } from
 import { useI18n } from '../i18n';
 import BluetoothPanel from '../components/BluetoothPanel';
 import { MODULES, PlayMode } from '../data/pedalData';
-import { MODULE_PARAM_MAP, MODULE_BYPASS_ADDR } from '../data/parameterMap';
+import { MODULE_PARAM_MAP } from '../data/parameterMap';
 import { COMPRESSOR_DEFAULTS, CHORUS_DEFAULTS } from '../data/presetData';
 import { SERIES_BY_COMPOSED } from '../data/seriesData';
 import { bleManager, buildFrame, warmupBle } from '../services/bleService';
@@ -23,7 +23,7 @@ import { APP_VERSION } from '../config/appVersion';
 import { THEME_SWITCH, applyTheme, readTheme, saveTheme, type ThemeMode } from '../config/theme';
 import { BG_ID, bgTint, getAccents, rollAccent, resetAccents, toggleAccentLock, subscribeAccents } from '../services/accentTheme';
 import { TEST_SWEEP_MAP } from '../data/_def/testSweep';
-import { savePresetLocal, markChannelDirty, markChannelClean, getLocalBankApplied, getBankSlot, markBankSlotUploaded, markPresetUserSlot, saveBankSlot } from '../services/localPresets';
+import { getLocalBankApplied, getBankSlot, saveBankSlot } from '../services/localPresets';
 import { beginBusy, endBusy, isBusy, subscribeBusy, getBusy, updateBusySub } from '../services/switchBusy';
 /* ★★ v3.70（用户拍板）：本地库「预存切换包」——保存时算好「前后切换要改哪些参数 + 要不要静音」，
    切换时零判定直发；detectDrift 只记「App 改过哪些地址」用于补丁，成本 O(1)。 */
@@ -32,12 +32,16 @@ import type { ToneShape } from '../services/switchPacks';
 import { markDrift, takeDrift, clearDrift, restoreDrift } from '../services/drift';
 import { normalizeSubModels } from '../data/subModelNames';
 import { checkGroupModels, groupCheckReason } from '../services/uploadGuard';   /* ★ 2026-11-03 整组上传闸门 */
-import { LOCAL_BANK_ZH, LOCAL_BANK_EN } from '../config/bankLabels';
-import { buildUploadTable, diffTable, describeDiff, pgaValueForUpload, isToneTableAddr, orderToneTable, type RegDiff } from '../services/toneUpload';
+import { LOCAL_BANK_ZH, LOCAL_BANK_EN, LOCAL_BANK_TAB_EN } from '../config/bankLabels';
+import { acquireHomeBlock, closeTopOverlay } from '../services/overlayStack';
+import { useOverlay } from '../hooks/useOverlay';
+import { persistToneChannel, type ToneWrite } from '../services/tonePersistence';
+import { clampPgaLevel } from '../services/protocol/frames';
+import { editableToneRegisters, buildUploadTable, diffTable, describeDiff, isToneTableAddr, withSwitchPlan, type RegDiff } from '../services/toneUpload';
 import { AMP_MODELS } from '../data/_def';
 import { TONE25_HEADS } from '../data/_def/tone25';
 import { resolveModelKey, hasKeyRegistry } from '../data/modelKey';
-import { PASSTHROUGH_MODULES, MODULE_PARAM_RANGES, getModuleOffRegs, REVERB_ON_DEFAULTS, isWritableAddr, FORBIDDEN_REGS, stripForbidden, INTERNAL_BYPASS_BY_MODULE, orderBypassSplit, splitBypassTail, REG_WRITE_MS, EB_WRITE_MS, switchPlan, switchDiffs, BYPASS_ADDRS, resetSwitchShadow } from '../data/passThrough';
+import { REVERB_ON_DEFAULTS, stripForbidden, orderBypassSplit, splitBypassTail, REG_WRITE_MS, switchPlan, switchDiffs, BYPASS_ADDRS, resetSwitchShadow } from '../data/passThrough';
 import CommunityPanel from '../components/community/CommunityPanel';
 import UpdatePrompt from '../components/UpdatePrompt';
 /* ★ 2026-10-26：社区 → 本地库必须过同一套净化（白名单 + 禁写位 + 值域） */
@@ -58,7 +62,7 @@ import { getPresetTemplate } from '../services/toneTemplate';
 import TutorialOverlay, { TourStep } from '../components/TutorialOverlay';
 import HwGuidePanel from '../ui2/HwGuidePanel';
 import { FULLSCREEN_SAFE_STYLE } from '../utils/safeArea';
-import { buildFactoryBank2026 } from '../data/factoryBank2026';
+import { buildFactoryBank2026, type FactoryScope } from '../data/factoryBank2026';
 import { localSlotRef, PRESET_GROUPS, CH_LETTER, deriveAllKnobValues, loadChannelSnapshot, IS_WEB_PREVIEW } from './indexShared';
 import PresetsPanel from './parts/PresetsPanel';
 import UserPanel from './parts/UserPanel';
@@ -100,18 +104,19 @@ const TOUR_STEP_DEFS: Array<{
      现在用 HomePanel 里新加的 data-tour：fx-<模块id> / master-card。 */
   {
     target: 'fx-overdrive', placement: 'top',
-    en: { title: 'Pedal Cards', body: 'The top row holds Gate, Boost, Compressor and Overdrive; the row below holds Chorus, Delay, Reverb and Master. Tap the small lamp at the bottom of a card to bypass / enable that effect.' },
-    zh: { title: '效果器卡片', body: '上排是噪音门、激励、压缩、过载；下排是合唱、延迟、混响与总音量。点卡片底部的小灯即可旁路 / 开启该效果器。' },
+    /* 2026-12-08：文案按现在的首页重写（旧文案讲的是「卡片底部的小灯」「点标题展开完整面板」，界面早已不是这样） */
+    en: { title: 'Effect Cards', body: 'From top to bottom: Gate / Boost / Master, Compressor and Overdrive, Amp, Cab, then Chorus / Delay / Reverb. Tap a card\'s title to turn that effect on or off; tap the model name at the top right to pick another model.' },
+    zh: { title: '效果器卡片', body: '首页从上到下依次是：噪声门 / 激励 / 总音量，压缩与过载，箱头，箱体，合唱 / 延迟 / 混响。点卡片左上角的标题即可开启 / 关闭该效果器；点右上角的型号名可以更换型号。' },
   },
   {
     target: 'fx-compressor', placement: 'top',
-    en: { title: 'Knobs', body: 'Drag a knob to change the parameter. The value appears above while dragging and is written to the hardware immediately. Tap the card title to open the full panel — all knobs, model list and reset.' },
-    zh: { title: '旋钮', body: '拖动旋钮即可改参数，拖动时上方显示数值并实时写入硬件。点卡片标题可展开完整面板：全部旋钮、型号列表、还原。' },
+    en: { title: 'Knobs', body: 'Drag a knob up or down to change the parameter. The value is shown while dragging and written to the hardware when you let go. Double-tap a knob to restore its default.' },
+    zh: { title: '旋钮', body: '上下拖动旋钮即可改参数，拖动时显示数值，松手后写入硬件。双击旋钮恢复默认值。' },
   },
   {
     target: 'master-card', placement: 'top',
-    en: { title: 'Master Volume', body: 'Master output level. The switch below mutes the whole output without losing your settings.' },
-    zh: { title: '总音量', body: '总输出电平。下方开关可整段静音，不会丢失当前设置。' },
+    en: { title: 'Master Volume', body: 'Master output level. Tap the MASTER title to mute the whole output without losing your settings.' },
+    zh: { title: '总音量', body: '总输出电平。点「总音量」标题可整段静音，不会丢失当前设置。' },
   },
   {
     target: 'btn-presets', placement: 'top',
@@ -139,8 +144,8 @@ const TOUR_STEP_DEFS: Array<{
     zh: { title: '蓝牙连接', body: '在此连接 BFX1 硬件。连接后，所有旋钮、开关实时写入设备。' },
   },
   {
-    en: { title: 'All Set!', body: 'Tutorial complete. Replay it anytime from the ? icon next to Bluetooth, or User → Manuals → Tutorial.\n\nEnjoy your BFX1!' },
-    zh: { title: '教程结束', body: '恭喜你掌握了基本操作！以后点蓝牙旁的「?」图标，或从 用户 → 说明书 → 使用教程 随时重播。\n\n尽情享受 BFX1 吧！' },
+    en: { title: 'All Set!', body: 'Tutorial complete. Replay it anytime from My Account (top right) → Tutorial.\n\nEnjoy your BFX1!' },
+    zh: { title: '教程结束', body: '恭喜你掌握了基本操作！以后可以从右上角「我的账号」→ 使用教程 随时重播。\n\n尽情享受 BFX1 吧！' },
   },
 ];
 
@@ -153,66 +158,6 @@ function slotLabelOf(slot: number): string {
   const g = PRESET_GROUPS.find((x) => x.slots.includes(slot));
   return g ? `${g.label}${slot - g.slots[0] + 1}` : String(slot);
 }
-
-// SAVE 时按模块开关过滤寄存器范围: 关闭模块只保留旁路寄存器 + MODULE_EXTRA_BYPASS 兜底
-// OD/DIST 完全独立: overdrive 只过滤 OD1 块 42-56, dist 只过滤 57-71, 互不越界删除
-const MODULE_REG_RANGES: Record<string, [number, number]> = {
-  'noise-gate': [0, 3],
-  compressor: [4, 13],
-  /* ★ 2026-11-09：过载模块取消，42–98 全部归箱头（级1 42–56 / 级2 57–71 / 级3 72–98），
-     不再按「过载关」把 42–56 删掉，否则箱头第 1 级会被打回旁路。 */
-  'amp-head': [42, 104],
-  cabinet: [107, 142],
-  chorus: [215, 220],
-  delay: [221, 223],
-  reverb: [224, 229],
-};
-// 关闭时保留的兜底寄存器（dist 已并入箱头，无独立模块）
-const MODULE_EXTRA_BYPASS: Record<string, number[]> = {};
-
-// A3 (2026-09-22): 所有寄存器写入节奏统一固定 20ms (与固件一致), 不再区分旁路/数据。
-// 例外: EB 存本地路径保持 5ms (K9); 防爆音/落定类 settle 延时(30/50/60ms)不属于寄存器节奏, 保持不动。
-// ★ 2026-10-17：数值改由 src/config/writeTiming.ts 统一提供（当前 5ms 提速版，改一处即可回退），
-//   原先这里还有一份本地 const REG_WRITE_MS = 20 / EB_WRITE_MS = 5 —— 已删除，避免两处口径打架。
-
-/**
- * ★★ v3.70：型号名归一化 `normalizeSubModels()` 已抽到 `data/subModelNames.ts`
- * —— 载入路径（本文件）与保存时预计算（services/switchPacks.ts）必须用**同一份**，
- * 否则两处各写一份，早晚会不一致。这里只做 re-import（见文件头 import 区）。
- */
-
-/**
- * ★ 2026-10-20（用户拍板）：开关状态统一入口（切档 / 本地库载入 / 重连对齐 三条路径共用）
- *   · 目标值只由 `modules` 决定（switchPlan 的 9 条开关表），**不再从寄存器镜像反推** ——
- *     旧实现拿 regCache（切档前刚被目标预设覆盖）做差分，比的是"目标值 vs 目标值"，一条都不写；
- *   · 与影子表比对 → 只补发不一致的那几条（稳态几乎不写；首次/断线重连后影子为空 → 全量写）；
- *   · 顺序：**统一走 orderBypassSplit**（关=前置 / 数据居中 / 开=后置），保持"参数先、开关后"（C6=A）；
- *   · 43/48/52/58/63/67/73/78/82 是禁写寄存器，不在开关表内，任何路径都不会写。
- * @returns 实际补写的条数
- */
-
-/**
- * ★ 2026-10-20（C5）：把 9 条开关位按 modules 补齐进寄存器表（返回新对象，不改原表）。
- *   用于所有"数据 → 硬件频道表 / 保存"的入口：老数据缺 224/107 这类开关位时，
- *   频道表里也永远是完整的，断电重连、固件重载频道都不会丢开关状态。
- */
-const withSwitchPlan = (
-  regs: Record<number, number>, modules?: Record<string, boolean>,
-): Record<number, number> => {
-  const out: Record<number, number> = {};
-  for (const [k, v] of Object.entries(stripForbidden({ ...regs }))) {
-    const a = Number(k);
-    /* ★★ v3.75（H9）：EB 上传路径原来只做 stripForbidden，不剔「硬件状态位」——
-       导入的 JSON / 旧存档带 260=1 时，一旦上传硬件就把硬件静音位写死；
-       带 2=1 则输入静音。两者都不属于音色，一律拦掉。
-       ⚠ 261（总音量）**故意保留**：它是音色的一部分，且切换路径里单独写，
-         这里若剔掉，固件该频道的总音量会停在旧值（切档后音量不对）。 */
-    if (a === 2 || a === 260) continue;
-    out[a] = v;
-  }
-  for (const [a, v] of Object.entries(switchPlan(modules))) out[Number(a)] = v;
-  return out;
-};
 
 /* ══════════════════════════════════════════════════════════════════
  * ★★ v3.56（2026-10-23 用户拍板 J1–J4）：整组上传
@@ -351,15 +296,21 @@ export default function Index() {
   const busy = useSyncExternalStore(subscribeBusy, getBusy, getBusy);
 
   /* ★ v5.3 未连接蓝牙提示：锚定在「被点的选项」上（不再用屏幕居中的外部提示） */
-  const [connectHint, setConnectHint] = useState<{ x: number; y: number } | null>(null);
+  const [connectHint, setConnectHint] = useState<{ x: number; y: number; below?: boolean } | null>(null);
   const connectHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const showConnectHint = useCallback((ev?: { clientX?: number; clientY?: number }) => {
     const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
     const vh = typeof window !== 'undefined' ? window.innerHeight : 844;
     const x = Math.max(70, Math.min(vw - 70, ev?.clientX ?? vw / 2));
-    const y = Math.max(70, Math.min(vh - 40, ev?.clientY ?? vh * 0.7));
-    setConnectHint({ x, y });
+    /* ★ 2026-12-08：点的是顶栏按钮（账号）时，气泡以前画在点击点上方 —— 正好盖住它叫用户去点的
+       蓝牙图标，带刘海的机型还会伸进状态栏。靠近顶部时改为翻到点击点下方。 */
+    let saTop = 0;
+    try { saTop = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sa-top')) || 0; } catch { /* ignore */ }
+    const rawY = ev?.clientY ?? vh * 0.7;
+    const below = rawY < saTop + 110;
+    const y = below ? rawY : Math.max(70, Math.min(vh - 40, rawY));
+    setConnectHint({ x, y, below });
     if (connectHintTimerRef.current) clearTimeout(connectHintTimerRef.current);
     connectHintTimerRef.current = setTimeout(() => setConnectHint(null), 1400);
   }, []);
@@ -406,6 +357,12 @@ export default function Index() {
   const [accMap, setAccMap] = useState(() => getAccents());
   useEffect(() => subscribeAccents(() => setAccMap(getAccents())), []);
   const pageBg = accMap[BG_ID] ?? bgTint();
+  /* 只有用户选过底板色才叠色；8 位 hex 的后两位是透明度（深色底 72% / 灰色底 28%） */
+  const pageTintVars = useMemo<React.CSSProperties>(() => {
+    const c = accMap[BG_ID];
+    if (!c || !/^#[0-9a-f]{6}$/i.test(c)) return {};
+    return { '--bfx-page-tint': `${c}b8`, '--bfx-page-tint-soft': `${c}47` } as React.CSSProperties;
+  }, [accMap]);
   const tonePress = useRef<{ timer: ReturnType<typeof setTimeout> | null; fired: boolean; last: number }>({
     timer: null, fired: false, last: 0,
   });
@@ -471,6 +428,8 @@ export default function Index() {
   const tourRef = useRef(false);
   /** ★ 2026-11-02：硬件按键教程是根级全屏层，返回键要优先吃掉 */
   const hwGuideRef = useRef(false);
+  /** closeHwGuide 定义在后面（要写「已看过」标记），返回键经这个 ref 调它 */
+  const closeHwGuideRef = useRef<() => void>(() => {});
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     let cleanup: (() => void) | undefined;
@@ -479,8 +438,16 @@ export default function Index() {
          退出会直接 bleManager.disconnect()，把正在写的 EA 批次腰斩 ——
          硬件留在半张频道表上，而 restoreDrift 只回滚 App 侧基准，硬件不会回滚。 */
       if (isBusy()) return;
+      /* ★★ 2026-12-08：先问弹层栈（services/overlayStack.ts）。
+         首页的型号选择器 / 效果预设 / 箱体展开、退出框、更新提示、核对结果弹窗、
+         音色库的确认框与改名行、TONE3000 公告、社区二级页、下拉菜单……都登记在栈里，
+         返回键永远先关最上面那一层。以前这里只认下面写死的几层，其余弹层开着时按返回
+         直接弹「退出」框（盖在弹层上），或者把下面的面板关掉、弹层还留着。 */
+      if (closeTopOverlay()) return;
       /* 按「当前最上层」逐层吃掉返回键：教程 → PDF → 工程模式 → 面板二级层 → 面板 → 退出框 */
-      if (hwGuideRef.current) { setHwGuideOpen(false); setHwGuideTutorial(false); return; }
+      /* 硬件教程走 closeHwGuide：要写 bfx_hw_tour_done，否则首次连接时按返回关掉，下次连接还会再弹 */
+      /* （硬件教程 / 软件教程 / PDF / 工程面板也已登记进弹层栈，正常走不到下面四行，留作兜底） */
+      if (hwGuideRef.current) { closeHwGuideRef.current(); return; }
       if (tourRef.current) { window.dispatchEvent(new Event('bfx-tour-close-req')); return; }
       if (pdfRef.current) { setFullScreenPdf(null); return; }
       if (debugRef.current) { setDebugMode(false); return; }
@@ -1001,41 +968,8 @@ export default function Index() {
     const uiSm = normalizeSubModels(ui.subModels);
     if (uiSm) for (const [k, v] of Object.entries(uiSm)) if (v) subModels[k] = v;
 
-    // 2026-09-25 白名单口径: 关闭模块 → **先删该模块自身参数(MODULE_PARAM_RANGES, 箱头含 239)**
-    //   再写入该模块的关闭直通集(getModuleOffRegs); 保留旁路位的模块 → 维持原逻辑只留旁路位
-    //   本函数无 defaults 打底(只有 live), 不删就会把用户关模块前的残留整组上传
-    for (const [mid, [lo, hi]] of Object.entries(MODULE_REG_RANGES)) {
-      if (modules[mid] ?? false) continue;
-      if ((PASSTHROUGH_MODULES as readonly string[]).includes(mid)) {
-        for (const [plo, phi] of MODULE_PARAM_RANGES[mid] ?? []) {
-          for (const addr of [...allRegs.keys()]) {
-            if (addr >= plo && addr <= phi) allRegs.delete(addr);
-          }
-        }
-        for (const [a, v] of Object.entries(getModuleOffRegs(mid))) allRegs.set(Number(a), v);
-        continue;
-      }
-      const keep = new Set<number>([MODULE_BYPASS_ADDR[mid], ...(MODULE_EXTRA_BYPASS[mid] ?? [])]);
-      for (const addr of [...allRegs.keys()]) {
-        if (addr >= lo && addr <= hi && !keep.has(addr)) allRegs.delete(addr);
-      }
-    }
-    // 内部旁路位（白名单内，0=启用 / 1=旁路）: 整图权威, 开启模块必须显式写 0
-    for (const [mid, by] of Object.entries(INTERNAL_BYPASS_BY_MODULE)) {
-      allRegs.set(by, (modules[mid] ?? false) ? 0 : 1);
-    }
-    // 白名单归一化：白名单外的地址一律不写入(不再恒写 0)
-    for (const addr of [...allRegs.keys()]) {
-      /* ★ 2026-10-20（用户拍板）：禁写寄存器一律不写（43/48/52/58/63/67/73/78/82） */
-      if (!isWritableAddr(addr) || FORBIDDEN_REGS.has(addr)) allRegs.delete(addr);
-      /* ★★ v3.70：260 是硬件 mute，不属于音色。导出的 A1/A2/A3 存档里都带着它
-         （那三格是在静音状态保存的）→ 切过去会把硬件静音掉。存档一律不留。 */
-      else if (addr === 260) allRegs.delete(addr);
-    }
-    /* ★ 2026-10-20（C5）：9 条开关位以 modules（UI 快照优先）为权威补齐，与上传路径同一口径 */
-    for (const [a, v] of Object.entries(switchPlan(modules))) allRegs.set(Number(a), v);
-    const registers: Record<number, number> = {};
-    for (const [addr, val] of allRegs) registers[addr] = val;
+    // 旁通只改变开关，不能删除该模块的旋钮值。42 保留原始值，兼容旧线材档。
+    const registers = editableToneRegisters(withSwitchPlan(Object.fromEntries(allRegs), modules));
     const knobValues: Record<string, Record<string, number>> = {};
     for (const mid of Object.keys(MODULE_PARAM_MAP)) {
       const vals = registerStore.getModuleKnobValues(mid, subModels[mid]);
@@ -1050,13 +984,11 @@ export default function Index() {
        用户在首页把激励拧到第 N 档时根本不更新它。后果是：
          · 从没载入过音色 → 保存出来的音色**没有 boost** → 切回去 writePGA(0)，激励归零；
          · 载入过音色 → 存的是**上一首**的档位，与当时听到的完全不是一个音色。
-       现在改为以 **UI 实时档位**（`ui.values['boost']['-1']`，0…10 档）为第一来源，
+       现在改为以 **UI 实时档位**（`ui.values['boost']['-1']`，0…7 档）为第一来源，
        ref 仅作兜底（首页尚未登记快照的极端情况）。 */
     const boostLv = ui.values['boost']?.['-1'];
-    const boostVal = typeof boostLv === 'number' && Number.isFinite(boostLv)
-      ? Math.max(0, Math.min(10, Math.round(boostLv))) / 10
-      : userKnobValuesRef.current['boost']?.['BOOST'];
-    if (boostVal !== undefined) knobValues['boost'] = { BOOST: boostVal };
+    const level = boostLv ?? (userKnobValuesRef.current.boost?.BOOST ?? 0) * 10;
+    knobValues.boost = { BOOST: clampPgaLevel(level) / 10 };
     return {
       slot: 0, name: 'community', playMode,
       modules, subModels, knobValues, registers,
@@ -1086,8 +1018,15 @@ export default function Index() {
        会被原样存盘、并在切换时真发给硬件（261 越界 = 总音量瞬间归零/爆音）。
        净化统计只记不弹，避免用户每天看到一条提示。 */
     const cleanRegs = sanitizeRegisters(data.registers ?? {});
-    saveBankSlot(slot, name, { ...data, registers: cleanRegs, slot, name, savedAt: Date.now() });
-    notifyOk(t('community.storedToBank', { slot }));
+    /* 2026-12-08：看返回值（以前失败也报成功）；文案改用「我的音色库」现名并补英文 */
+    const saved = saveBankSlot(slot, name, { ...data, registers: cleanRegs, slot, name, savedAt: Date.now() });
+    if (!saved) {
+      notifyErr(lang === 'zh' ? `存入失败：第 ${slot} 格没有写入` : `Save failed: slot ${slot} was not written`);
+      return;
+    }
+    notifyOk(lang === 'zh'
+      ? `已存入${LOCAL_BANK_ZH}第 ${slot} 格（未写硬件）`
+      : `Saved to ${LOCAL_BANK_EN.toLowerCase()} slot ${slot} (not written to hardware)`);
   };
 
   /* ★ 2026-11-04（用户拍板）：社区**整组音色包**一次写入我的音色库 4 格。
@@ -1102,9 +1041,13 @@ export default function Index() {
       if (saveBankSlot(slot, name, { ...tone, registers: cleanRegs, slot, name, savedAt: Date.now() })) ok++;
     });
     if (ok) rebuildPacks();
-    notifyOk(ok === 4
-      ? `整组已存入${LOCAL_BANK_ZH} ${startSlot}–${startSlot + 3}`
-      : `整组存入：${ok}/4 格成功`, ok === 4 ? undefined : 3200);
+    if (ok === 4) {
+      notifyOk(lang === 'zh'
+        ? `整组已存入${LOCAL_BANK_ZH} ${startSlot}–${startSlot + 3}`
+        : `Group saved to ${LOCAL_BANK_EN.toLowerCase()} ${startSlot}–${startSlot + 3}`);
+    } else {
+      notifyErr(lang === 'zh' ? `整组存入：只成功 ${ok}/4 格` : `Group save: only ${ok}/4 slots written`, 3200);
+    }
   };
 
 
@@ -1190,6 +1133,25 @@ export default function Index() {
      停留 2 秒左右，再进入首页或教程。 */
   /* ★★ v3.68（F）：全屏连接层现在是两段 —— 'connecting'（点下按钮立刻出）→ 'connected'（成功后 2.1s） */
   const [connFlash, setConnFlash] = useState<{ name?: string; phase: 'connecting' | 'connected' } | null>(null);
+
+  /* ══ ★★ 2026-12-08：弹层打开时屏蔽首页（机制见 services/overlayStack.ts）══
+     ① 面板宿主里有面板 → 只屏蔽音色首页。面板顶边在顶栏下方 14px，那条缝里露着首页快捷条
+        的噪声门 / 激励 / 总音量静音，以前面板开着时照样能点、并且真的写硬件。
+     ② 根级整屏浮层（工程面板 / PDF / 教程 / 硬件教程 / 连接动画 / 忙碌遮罩）→ 顶栏、首页、底栏全屏蔽。
+     解除都会延迟 350ms：关闭那一次触摸剩下的 pointerup / click 落不到首页上。 */
+  const panelShown = activePanel !== null || (!btConnected && !IS_WEB_PREVIEW);
+  useEffect(() => {
+    if (!panelShown) return;
+    return acquireHomeBlock('tone');
+  }, [panelShown]);
+  const fullOverlayShown = debugMode || !!fullScreenPdf || tourOpen || hwGuideOpen || !!connFlash || !!busy;
+  useEffect(() => {
+    if (!fullOverlayShown) return;
+    return acquireHomeBlock('all');
+  }, [fullOverlayShown]);
+  /* 退出框、核对结果弹窗：接返回键（再按一次 = 取消 / 知道了）+ 屏蔽首页 */
+  useOverlay(showExitDialog, () => setShowExitDialog(false));
+  useOverlay(!!verifyIssues, () => setVerifyIssues(null));
   /* 是否已看过教程 —— 顶栏「?」入口用它决定要不要亮未读小点 */
   const [tourSeen, setTourSeen] = useState(() => {
     try { return localStorage.getItem('bfx_tour_done') === '1'; } catch { return false; }
@@ -1289,6 +1251,15 @@ export default function Index() {
     setHwGuideTutorial(false);
     try { localStorage.setItem('bfx_hw_tour_done', '1'); } catch { /* ignore */ }
   }, []);
+  closeHwGuideRef.current = closeHwGuide;
+
+  /* ★ 2026-12-08：根级整屏层也登记进弹层栈（只接返回键；屏蔽首页由 fullOverlayShown 统一负责）。
+     必须登记：栈是「后开的先关」，这几层若不在栈里，返回键会先关掉它们**下面**的面板二级页
+     （例：账号页 → 说明书列表 → 打开 PDF → 返回，以前会先收起列表、PDF 还留着）。 */
+  useOverlay(debugMode, () => setDebugMode(false), { block: false });
+  useOverlay(!!fullScreenPdf, () => setFullScreenPdf(null), { block: false });
+  useOverlay(tourOpen, closeTutorial, { block: false });
+  useOverlay(hwGuideOpen, closeHwGuide, { block: false });
 
   /* ★ 2026-10-26：返回键 → 先关教程（教程是 z500 的根级浮层，排在返回键优先级第一位）。
      Android 实体返回键在 Index 的 onBack 里派发这个事件，避免跨组件耦合。 */
@@ -1385,7 +1356,7 @@ export default function Index() {
   /** ★ 2026-10-20：混响开关改回 reg 224 后，开启时若 MIX(229) 还是 0 就补一个默认值，
    *  否则「开关打开了但听不到混响」。预设里带了 MIX 的情况不受影响（MIX>0 直接返回）。 */
   const ensureReverbMix = useCallback(() => {
-    const cur = registerStore.get(229) ?? regCacheRef.current[229] ?? 0;
+    const cur = getUiSnapshot().values.reverb?.[229] ?? registerStore.get(229) ?? regCacheRef.current[229] ?? 0;
     if (cur > 0) return;
     const d = REVERB_ON_DEFAULTS[229] ?? 20;
     registerStore.set(229, d);
@@ -1436,415 +1407,123 @@ export default function Index() {
     bumpDebugTick();
   }, [addDebugLog, bumpDebugTick]);
 
-  // D7 (2026-09-22) 死代码清理: handleHardwareSave / syncToHardware 已删除
-  //   · handleHardwareSave — 无任何 UI 挂载 (DebugPanel 的 onSavePreset prop 从未传入)
-  //   · syncToHardware    — 无任何调用者
-  //   写硬件的唯一入口 = 预设库「上传」按键 (EB 存本地)
-
-  /**
-   * A8 一致性保障 (2026-09-22): 把某频道的寄存器参数用 EB 写入硬件
-   * 目的: A1 之后切台只发 EE XX, 硬件按"本频道已上传数据"重建;
-   *       故本地库任何写入都必须同步到硬件, 否则软硬件参数不一致。
-   */
-  const syncChannelToHardware = useCallback(async (
-    slot: number, registers: Record<number, number>, boost?: number, flashGroup = false,
-    modules?: Record<string, boolean>,
-    /* ★ 2026-11-04（用户拍板「减少非必要步骤」）：整组上传时只对第 1 格做全表回读校验，
-       后 3 格跳过回读（EB 写失败仍会中止；省掉 3 次整表 EF 往返）。 */
-    verify = true,
-  ): Promise<{ ok: boolean; diff: RegDiff[]; readFailed: boolean; commit: 'ok' | 'fail' | 'unknown' | 'send' }> => {
-    const FAIL = { ok: false, diff: [] as RegDiff[], readFailed: false, commit: 'send' as const };
-    if (!bleManager.connected) { markChannelDirty(slot); return FAIL; }
-    /* ★ 2026-11-02：**260（DSP 输出静音）永不上传** —— 静音是运行时状态，不属于音色。
-     *   老本地库存档里可能还带着 260（早期版本把它当音色参数存过），这里统一剔掉；
-     *   261（总音量）保留，用户要求"每档记自己的音量"并能上传到硬件。 */
-    if (registers[260] !== undefined) {
-      const copy = { ...registers };
-      delete copy[260];
-      registers = copy;
+  // E9 每次写整包 flash。按频道确认，未确认即停止，防止下一档提交带入未完成的修改。
+  const writeToneBatch = useCallback(async (
+    writes: ToneWrite[], label: string, restore = false,
+  ): Promise<boolean> => {
+    if (isBusy()) return false;
+    if (!bleManager.connected) {
+      notifyInfo(t('toast.connectBtFirst'), { duration: 3000 });
+      return false;
     }
-    const uploadFull = buildUploadTable(registers, slot, boost, modules);
-    /* ══════════════════════════════════════════════════════════════════════
-     * ★★★ 2026-12-09：整段按固件文档《APP_恢复出厂音色_协议与流程_20261209》重写
-     *   （适用固件 BF3-7018_noLAA_20261201 及之后）。
-     *
-     *   单频道事务：E8（清表）→ EB × 117（全量）→ EB PGA → E9（提交落盘）→ 等回执
-     *
-     *   对照文档改掉的 5 件事（前 3 件是「切到 1 组箱头没关 / 延迟没旁路 / 改顺序后无声」的原因）：
-     *   ① **117 条全发**（§六.1）：E8 会清空关键帧位图，少发的地址固件切档时不下发。
-     *      以前 1 组每档只发 24–30 条。补齐在 buildUploadTable 里做。
-     *   ② **逐帧发、间隔 ≥ 10 ms**（§五）：固件命令队列 16 槽、每 10 ms 最多消费 8 条，
-     *      发快了丢最旧的。以前安卓走「一包多帧」（MTU 247 时一包 20 帧）——
-     *      一包就超过 16 槽，每包最前面几帧被挤掉；而当时的顺序把「要关的旁路位」排在最前面，
-     *      被挤掉的正好是它们。iOS 是 5 ms 一帧，也低于文档要求。
-     *   ③ **顺序 = 附录 A**（1 · 239 · 8–13 · … · 261 · 0 · 7 · 42 · 57 · 215 · 221 · 224 · 72 · 107）。
-     *   ④ **不写 253**（§六.3）：不在表里，EB 写它被忽略；也不再用 EA 往 DSP 补这一帧（§一、§八）。
-     *   ⑤ **E9 后确认回执**（§3.4）：03 成功 / 04 落盘失败 / 05 没收到 E9；之后至少等 50 ms 再发下一格的 E8。
-     *
-     *   回读校验（EF EE ED）从事务里拿掉了：文档里没有这条命令，用户在真机上实测无应答，
-     *   每格白等 3 秒还报「无法校验」。成功与否现在以 E9 回执为准。
-     * ══════════════════════════════════════════════════════════════════════ */
-    void verify;
-    const GAP = Math.max(10, EB_WRITE_MS);
-    const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-    if (!(await bleManager.clearToneTable(slot, 0))) {
-      notifyDebug(`E8 清表失败 ch=${slot}`);
-      markChannelDirty(slot);
-      return FAIL;
-    }
-    await pause(GAP);
-    const ebList = orderToneTable(Object.keys(uploadFull).map(Number))
-      .map((addr) => ({ addr, value: uploadFull[addr] }));
-    for (let i = 0; i < ebList.length; i++) {
-      const { addr, value } = ebList[i];
-      let ok = await bleManager.writeToneEB(slot, 0, addr, value).catch(() => false);
-      if (!ok) {
-        await pause(40);                                      // GATT 拥塞重试一次
-        ok = await bleManager.writeToneEB(slot, 0, addr, value).catch(() => false);
-      }
-      if (!ok) {
-        notifyDebug(`EB 写失败 ch=${slot} addr=${addr}（已发 ${i}/${ebList.length}）`);
-        markChannelDirty(slot);
-        return FAIL;
-      }
-      await pause(GAP);
-    }
-    /* 激励器（PGA）：不在 117 条里，EB typ=3、地址 0，单独一帧（§六.2）。
-       值口径与 App 的 writePGA 一致：0x10 + 档位，boost 模块关 → 0x10（0 dB）。 */
-    {
-      const pga = pgaValueForUpload(boost, modules);
-      let ok = await bleManager.writeToneEB(slot, 3, 0, pga).catch(() => false);
-      if (!ok) {
-        await pause(40);
-        ok = await bleManager.writeToneEB(slot, 3, 0, pga).catch(() => false);
-      }
-      if (!ok) { markChannelDirty(slot); return FAIL; }
-      await pause(GAP);
-    }
-    /* 提交：E9 落盘 + 重算快切表；E9 不下发 DSP，要听到新音色必须切一次档。 */
-    const commit = await bleManager.commitTone(slot, flashGroup ? 1 : 0);
-    if (commit === 'send') {
-      notifyDebug(`E9 提交帧发送失败 ch=${slot}`);
-      markChannelDirty(slot);
-      return FAIL;
-    }
-    await pause(60);                                          // §五：E9 后至少 50 ms 再发下一格的 E8
-    /* 频道表变了 ⇒ App 手里「硬件当前值」的镜像不再可信，下一次本地库切格走全量。 */
-    registerStore.clear();
-    resetSwitchShadow();
-    forceFullNextRef.current = true;
-    if (commit === 'fail') markChannelDirty(slot); else markChannelClean(slot);
-    return { ok: true, diff: [], readFailed: false, commit };
-  }, []);
-
-
-  /**
-   * ★★ 2026-10-22（v3.50）：本地库某一格 → 覆盖预设库同槽 + EB 落盘。
-   *   本地库是草稿箱，只有这个动作会动硬件；槽位一一对应，不跨槽。
-   */
-  /* ★★ v3.63（K5）：`handleSyncAllDirty()`（把未同步频道批量 EB 写入硬件）已删除。
-     它是 v3.54 组首底图方案的配套入口，按钮在 v3.60 移除后成为死代码；
-     按「预设库不写硬件」的拍板，一并清掉，避免被误接线。
-     `handleBleConnect` 里那条「硬件频道表为旧版，请点写入硬件」的提示同样删除 ——
-     它指向的按钮已不存在，留着只会误导用户。 */
-
-  /* ★ 2026-10-30：FX 不一致提示的延迟定时器（连续上传时只保留最后一条） */
-  const fxNoticeTimer = useRef<number | null>(null);
-
-  /* ★★★ 2026-11-03（用户拍板）：**只允许整组上传**。
-   *
-   *   为什么砍掉单频道上传：固件切档时若同组内箱头/箱体型号不同，会重建整个
-   *   箱头模型 + 箱体 PEQ（9 个旁路位 × 500ms 窗口），组内快切直接失效。
-   *   单格写入必然制造"组内混杂"，所以从根上只留整组。
-   *
-   *   闸门（任一不满足，一帧都不发）：
-   *     ① 4 格都有音色（空槽不再"跳过"—— 跳过会让目标格保留旧型号）
-   *     ② 4 格都有箱头/箱体型号 —— **或**整组 4 格都是线材直通（两者都旁路）
-   *     ③ 4 格型号一致（参数可以不同）
-   *   `_mode` 仅为兼容旧调用点保留，实际一律按整组执行。
-   *   ★ 2026-11-16：目标不再排除 A 组（1–4），且新增「四组上传」一次覆盖 1a–4d。 */
-  /** 把本地库某一组（4 格）写进硬件某组 —— 只搬运数据，不弹提示、不管 busy 遮罩 */
-  const writeLocalGroupToHardware = useCallback(async (
-    srcStart: number,
-    dstStart: number,
-  ): Promise<{
-    ok: boolean; done: number; failSlot: number;
-    issues: Array<{ slot: number; readFailed: boolean; diff: RegDiff[] }>;
-  }> => {
-    const issues: Array<{ slot: number; readFailed: boolean; diff: RegDiff[] }> = [];
+    const link = bleManager.linkRevision;
+    const total = writes.length;
     let done = 0;
-    for (let k = 0; k < 4; k++) {
-      const src = srcStart + k;
-      const dst = dstStart + k;
-      const item = getBankSlot(src);
-      if (!item?.data) return { ok: false, done, failSlot: dst, issues };
-      const res = await syncChannelToHardware(
-        dst,
-        withSwitchPlan(item.data.registers ?? {}, item.data.modules as Record<string, boolean> | undefined),
-        /* ★ 激励器：该格存档里的 boost 归一值（0~1）→ 硬件的 0…10 档 */
-        (item.data.knobValues as Record<string, Record<string, number>> | undefined)?.['boost']?.['BOOST'],
-        /* 整组上传标记（仅失败时设备红闪用；成功已不闪灯） */
-        true,
-        /* ★★★ 2026-11-03：模块开关 —— 决定 PGA 口径（boost 关 → 0 dB）与 253。 */
-        item.data.modules as Record<string, boolean> | undefined,
-        /* ★ 2026-11-04：只有整组第 1 格做全表回读校验 */
-        k === 0,
-      );
-      /* ★ 2026-12-09：设备明确报落盘失败（E9 回 04，重发仍失败）= 这一格没存住，按失败处理 */
-      if (!res.ok || res.commit === 'fail') return { ok: false, done, failSlot: dst, issues };
-      if (res.readFailed || res.diff.length) {
-        issues.push({ slot: dst, readFailed: res.readFailed, diff: res.diff });
+    let reloaded = false;
+    beginBusy(t('switch.loading') || '写入中…', label);
+    try {
+      for (const write of writes) {
+        const channel = hwSlotName(write.preset.slot);
+        updateBusySub(`${label} · 正在写 ${channel}（${done + 1}/${total}）`);
+        const result = await persistToneChannel(write, link);
+        if (result !== 'ok') {
+          const reason = {
+            fail: '设备未能保存',
+            unknown: '未收到设备确认，保存状态未知',
+            send: '蓝牙写入中断',
+            local: '设备已保存，手机预设更新失败',
+            invalid: '音色参数不完整',
+          }[result];
+          notifyErr(`${channel} ${reason}。已停止，同步完成 ${done}/${total} 格`, { duration: 9000 });
+          return false;
+        }
+        done++;
       }
-      done++;
-    }
-    return { ok: true, done, failSlot: 0, issues };
-  }, [syncChannelToHardware]);
 
-  /**
-   * 硬件某组 4 格全部写成功后的收尾：模板 + 名字同步到预设库、记已上传指纹、清脏标记。
-   * ★ 2026-11-05（用户拍板「上传名字必须跟着我的音色库走」）：必须等硬件 4 格全部成功
-   *   才同步 —— 蓝牙失败时两边都不动，避免「App 显示新音色、硬件还是旧声音」。
-   */
-  const commitLocalGroupToPresets = useCallback((srcStart: number, dstStart: number) => {
-    for (let k = 0; k < 4; k++) {
-      const item = getBankSlot(srcStart + k);
-      if (!item?.data) continue;
-      const dst = dstStart + k;
-      savePresetLocal({
-        ...item.data,
-        slot: dst,
-        name: item.name,
-        nameEn: item.nameEn,
-        savedAt: Date.now(),
-      });
-      /* ★★ v3.62：这是预设库模板**唯一的常规修改入口** → 记一笔，随后的版本播种会跳过它 */
-      markPresetUserSlot(dst);
-      /* ★ 2026-11-03：4 格各自记一份「已上传指纹」 */
-      markBankSlotUploaded(item.slot, withSwitchPlan(
-        item.data.registers ?? {},
-        item.data.modules as Record<string, boolean> | undefined,
-      ));
-      /* ★★ v3.62：上传成功 = 硬件频道表已更新 → 清掉「未同步」标记 */
-      markChannelClean(dst);
+      if (restore) {
+        // E9 只保存。当前频道在恢复范围内才用 EE 重载，避免打断其他组正在使用的音色。
+        const cur = activeSlotRef.current;
+        if (cur >= 1 && cur <= 16 && !writes.some(w => w.preset.slot === cur)) {
+          notifyOk(`${label}完成，设备已确认保存 ${done} 格，切入第 1 组后生效`, { duration: 4000 });
+          return true;
+        }
+        updateBusySub('等待硬件重新加载当前频道');
+        if (bleManager.linkRevision !== link || cur < 1 || cur > 16 ||
+            !(await bleManager.jumpChannel(cur).catch(() => false))) {
+          notifyErr(`设备已保存 ${done} 格，但未能重新加载当前频道，请手动切档`, { duration: 8000 });
+          return false;
+        }
+        await new Promise((r) => setTimeout(r, 250 + 108 * 10 + 9 * 500 + 400));
+        if (!bleManager.connected || bleManager.linkRevision !== link) {
+          notifyErr(`设备已保存 ${done} 格，连接中断，无法确认当前频道`, { duration: 8000 });
+          return false;
+        }
+        localSlotRef.current = null;
+        restoreUiRef.current(activeSlotRef.current);
+        reloaded = true;
+        notifyOk(`已恢复出厂音色 ${done} 格，设备均已确认保存`, { duration: 4000 });
+      } else {
+        notifyOk(`${label}已完成，设备已确认保存 ${done} 格，切一次档后生效`, { duration: 4000 });
+      }
+      return true;
+    } catch (err) {
+      console.warn('[BFX1] 频道写入异常', err);
+      notifyErr(`写入中断，已同步 ${done}/${total} 格，请检查连接`, { duration: 6000 });
+      return false;
+    } finally {
+      // 即使中途断线，前面的档位可能已经落盘，下一次试听必须全量发送。
+      if (!reloaded) registerStore.clear();
+      resetSwitchShadow();
+      forceFullNextRef.current = true;
+      setPresetRev((v) => v + 1);
+      endBusy();
     }
-    /* ★★ v3.77（P2）：寄存器已改 → 让「切换延迟角标」重算，并让预设库名字立即刷新 */
-    setPresetRev((v) => v + 1);
-  }, []);
+  }, [t]);
+
+  // 整组和四组上传共用型号校验。发送前一次性取得快照，回执只确认本次写入的内容。
+  const uploadGroups = useCallback(async (src: number, dst: number, count: 1 | 4): Promise<boolean> => {
+    if (isBusy()) return false;
+    const writes: ToneWrite[] = [];
+    for (let group = 0; group < count; group++) {
+      const first = src + group * 4;
+      const items = [0, 1, 2, 3].map((k) => getBankSlot(first + k));
+      const guard = checkGroupModels(items, first);
+      if (!guard.ok) {
+        notifyErr(`第 ${(first - 1) / 4 + 1} 组 · ${groupCheckReason(guard, false)}`, { duration: 4400 });
+        return false;
+      }
+      for (const item of items) {
+        if (!item?.data) return false;
+        writes.push({
+          sourceSlot: item.slot,
+          preset: { ...item.data, slot: dst + writes.length, name: item.name, nameEn: item.nameEn },
+        });
+      }
+    }
+    return writeToneBatch(writes, count === 4 ? '四组上传' : `第 ${(dst - 1) / 4 + 1} 组上传`);
+  }, [writeToneBatch]);
 
   const handleUploadLocalToPreset = useCallback(async (
     slot: number, _mode: 'one' | 'group' = 'group', dst?: number,
   ): Promise<boolean> => {
-    const item = getBankSlot(slot);
-    if (!item?.data) return false;
-    if (isBusy()) return false;
+    const target = dst && dst >= 1 && dst <= 16 ? dst : slot;
+    const start = (n: number) => Math.floor((n - 1) / 4) * 4 + 1;
+    return uploadGroups(start(slot), start(target), 1);
+  }, [uploadGroups]);
 
-    /* ★ 2026-11-16（用户拍板「放开第 1 组的上传限制」）：
-       目标频道不再排除 A 组（1–4）—— 第 1 组本身就是线材直通四档，
-       它就是要覆盖硬件 1a–1d。 */
-    const target = (dst && dst >= 1 && dst <= 16) ? dst : slot;
-    const srcStart = Math.floor((slot - 1) / 4) * 4 + 1;
-    const dstStart = Math.floor((target - 1) / 4) * 4 + 1;
+  const handleUploadAllLocalGroups = useCallback(() => uploadGroups(1, 1, 4), [uploadGroups]);
 
-    const srcItems = [0, 1, 2, 3].map((k) => getBankSlot(srcStart + k));
-    const guard = checkGroupModels(srcItems, srcStart);
-    if (!guard.ok) {
-      notifyErr(groupCheckReason(guard, false), { duration: 3800 });
-      return false;
-    }
-
-    if (!bleManager.connected) {
-      notifyInfo(t('toast.connectBtFirst'), { duration: 3000 });
-      return false;
-    }
-    const gName = `组 ${(dstStart - 1) / 4 + 1}`;   /* 目标组号 1/2/3/4 */
-    beginBusy(
-      t('switch.loading') || '写入中…',
-      `${gName} 整组上传 · 4 格`,
-    );
-    const r = await writeLocalGroupToHardware(srcStart, dstStart);
-    endBusy();
-    if (!r.ok) {
-      /* ★ 2026-11-03：只有**真的没发出去**（GATT 写失败/断线）才走到这里。
-         回执丢失不再判失败 —— 那是设备灯负责表达的事。 */
-      notifyErr(`${hwSlotName(r.failSlot)} 蓝牙写入中断，请重试`, { duration: 3200 });
-      return false;
-    }
-    commitLocalGroupToPresets(srcStart, dstStart);
-    /* ★ v3.85：这是用户「底部提示一闪而过」的实际来源 —— 给到 3.6s 并保持单一位置。 */
-    if (r.issues.length) {
-      const total = r.issues.reduce((n, x) => n + x.diff.length, 0);
-      setVerifyIssues(r.issues);
-      notifyErr(
-        r.issues.some((x) => x.readFailed)
-          ? `${gName} 已写入，但设备回读无应答，无法校验`
-          : `${gName} 有 ${total} 条参数与 App 不一致（已自动重发 2 轮）`,
-        { duration: 4200 },
-      );
-    } else {
-      notifyOk(`${gName} 已上传 ${r.done} 格 · 切一次档后生效`, { duration: 3600 });
-    }
-    return true;
-  }, [commitLocalGroupToPresets, t, writeLocalGroupToHardware]);
-
-  /**
-   * ★★★ 2026-11-16（用户要求）：**四组上传** —— 一键把本地库 16 格整表覆盖硬件 1a–4d。
-   *   · 四组先全部过闸门（任一不合格一帧都不发）；
-   *   · 逐组写：每组第 1 格做全表回读校验，其余 3 格跳过（省往返）；
-   *   · 每写完一组立刻同步预设库模板 / 名字 / 指纹，中途断线也不会留下
-   *     「App 已改名、硬件没变」的半成品。
-   */
-  const handleUploadAllLocalGroups = useCallback(async (): Promise<boolean> => {
-    if (isBusy()) return false;
-    for (let g = 0; g < 4; g++) {
-      const first = g * 4 + 1;
-      const items = [0, 1, 2, 3].map((k) => getBankSlot(first + k));
-      const guard = checkGroupModels(items, first);
-      if (!guard.ok) {
-        notifyErr(`第 ${g + 1} 组：${groupCheckReason(guard, false)}`, { duration: 4400 });
-        return false;
-      }
-    }
-    if (!bleManager.connected) {
-      notifyInfo(t('toast.connectBtFirst'), { duration: 3000 });
-      return false;
-    }
-    beginBusy(
-      t('switch.loading') || '写入中…',
-      '四组上传 · 共 16 格（1a–4d）',
-    );
-    let done = 0;
-    const issues: Array<{ slot: number; readFailed: boolean; diff: RegDiff[] }> = [];
-    for (let g = 0; g < 4; g++) {
-      const first = g * 4 + 1;
-      const r = await writeLocalGroupToHardware(first, first);
-      done += r.done;
-      issues.push(...r.issues);
-      if (!r.ok) {
-        endBusy();
-        /* 已写完的组照常落模板；从失败那一格起保持原样（脏标记由 syncChannelToHardware 记） */
-        for (let gg = 0; gg < g; gg++) commitLocalGroupToPresets(gg * 4 + 1, gg * 4 + 1);
-        notifyErr(
-          `${hwSlotName(r.failSlot)} 蓝牙写入中断（已完成 ${done}/16 格），请重试`,
-          { duration: 4000 },
-        );
-        return false;
-      }
-      commitLocalGroupToPresets(first, first);
-    }
-    endBusy();
-    if (issues.length) {
-      const total = issues.reduce((n, x) => n + x.diff.length, 0);
-      setVerifyFromCheck(false);
-      setVerifyIssues(issues);
-      notifyErr(
-        issues.some((x) => x.readFailed)
-          ? '四组已写入，但设备回读无应答，无法校验'
-          : `四组已写入，有 ${total} 条参数与 App 不一致（已自动重发 2 轮）`,
-        { duration: 4600 },
-      );
-    } else {
-      notifyOk(`四组已上传 ${done} 格 · 切一次档后生效`, { duration: 4000 });
-    }
-    return true;
-  }, [commitLocalGroupToPresets, t, writeLocalGroupToHardware]);
-
-  /**
-   * ★★ v4.24（用户拍板）：恢复出厂音色 —— 把冻结的出厂 16 档（1–16）
-   *   直接下发到硬件 1a–4d。**不读「我的音色库」当前内容**，用户把库改成什么样
-   *   都不影响恢复结果。数据源是 factoryBank2026.ts 的冻结快照。
-   */
-  const handleRestoreFactory = useCallback(async (): Promise<boolean> => {
-    if (isBusy()) return false;
-    if (!bleManager.connected) {
-      notifyInfo(t('toast.connectBtFirst'), { duration: 3000 });
-      return false;
-    }
+  const handleRestoreFactory = useCallback(async (scope: FactoryScope): Promise<boolean> => {
+    // 只使用原有冻结快照，不读取或覆盖“我的音色库”。
     const factory = buildFactoryBank2026();
-    /* ★ 2026-11-19：诊断用 —— 记录总耗时，结束时连同 MTU / 每包帧数一起显示，
-       用来区分「MTU 没协商上（批量退化成逐帧）」和「批量生效但仍慢」。 */
-    const t0 = Date.now();
-    beginBusy(
-      t('switch.loading') || '写入中…',
-      '恢复出厂音色 · 共 16 格（1a–4d）',
-    );
-    let done = 0;
-    /* ★ 2026-12-09：成功与否以 E9 回执为准（固件文档 §八）。
-       commitFailed = 设备明确报落盘失败（04）；commitUnknown = 通知和 E7 查询都没拿到结果。 */
-    const commitFailed: number[] = [];
-    const commitUnknown: number[] = [];
-    for (let g = 0; g < 4; g++) {
-      for (let k = 0; k < 4; k++) {
-        const idx = g * 4 + k;
-        const dst = idx + 1;
-        const p = factory[idx];
-        if (!p) { endBusy(); notifyErr('出厂数据缺失，恢复中止', { duration: 3600 }); return false; }
-        const boost = (p.knobValues as Record<string, Record<string, number>> | undefined)?.['boost']?.['BOOST'];
-        updateBusySub(`恢复出厂音色 · 正在写 ${hwSlotName(dst)}（${dst}/16）`);
-        const res = await syncChannelToHardware(
-          dst,
-          withSwitchPlan(p.registers ?? {}, p.modules as Record<string, boolean> | undefined),
-          boost,
-          true,
-          p.modules as Record<string, boolean> | undefined,
-        );
-        if (!res.ok) {
-          endBusy();
-          notifyErr(`${hwSlotName(dst)} 写入中断（已完成 ${done}/16 格），请重试`, { duration: 3800 });
-          return false;
-        }
-        if (res.commit === 'fail') commitFailed.push(dst);
-        else if (res.commit === 'unknown') commitUnknown.push(dst);
-        done++;
-      }
+    if (factory.length !== 16 || factory.some((p, i) => p?.slot !== i + 1)) {
+      notifyErr('出厂音色数据缺失，恢复中止');
+      return false;
     }
-    /* ★ 2026-11-30：硬件频道表已经换成出厂 16 档 → 预设库模板 / 名字跟着换（与整组上传同口径），
-       否则踩钉、预设库切档后 UI 显示的还是恢复之前的音色。 */
-    for (const p of factory) {
-      savePresetLocal({ ...p, savedAt: Date.now() });
-      markPresetUserSlot(p.slot);
-      if (!commitFailed.includes(p.slot)) markChannelClean(p.slot);
-    }
-    setPresetRev((v) => v + 1);
-    /* ★★★ 2026-12-09（固件文档 §一 / §四 / §八「全程没有使用 EA 做恢复」）：
-       收尾**只发一帧 EE 当前频道**。E9 已经把「镜像脏」置位，这次切档固件会按新表全量下发。
-       2026-12-08 加的「EA 把当前格直写进 DSP」已删除 —— 那是为了补救「1a 还有混响」，
-       真正的原因是表没写全 / 写太快丢帧（见 syncChannelToHardware 的说明），不是 DSP 没刷新。
-       PGA、253 也都由固件在切档时自己处理，App 不再补写。 */
-    let jumpFailed = false;
-    {
-      const cur = activeSlotRef.current;
-      if (cur >= 1 && cur <= 16) {
-        updateBusySub('恢复出厂音色 · 等待硬件按新表重载当前频道');
-        jumpFailed = !(await bleManager.jumpChannel(cur).catch(() => false));
-        /* 固件全量下发：117 帧 + 9 个旁路帧（旁路帧最长各等 500 ms），按上限等完再撤遮罩 */
-        if (!jumpFailed) await new Promise((r) => setTimeout(r, 250 + 108 * 10 + 9 * 500 + 400));
-        localSlotRef.current = null;
-        restoreUiRef.current(cur);
-      }
-    }
-    endBusy();
-    const secs = ((Date.now() - t0) / 1000).toFixed(1);
-    if (commitFailed.length) {
-      notifyErr(
-        `出厂音色已写入，但 ${commitFailed.map(hwSlotName).join(' ')} 设备报落盘失败（灯红闪），请再恢复一次`,
-        { duration: 9000 },
-      );
-      return true;
-    }
-    if (jumpFailed) {
-      notifyErr(`已恢复出厂音色 ${done} 格，但切档帧没发出去：请手动切到其它频道再切回`, { duration: 8000 });
-      return true;
-    }
-    if (commitUnknown.length) {
-      notifyInfo(
-        `已恢复出厂音色 ${done} 格（${secs}s）· ${commitUnknown.length} 格没收到设备回执（${commitUnknown.map(hwSlotName).join(' ')}），以设备闪灯为准`,
-        { duration: 9000 },
-      );
-      return true;
-    }
-    notifyOk(`已恢复出厂音色 ${done} 格 · 16 格设备均已确认落盘（${secs}s）`, { duration: 8000 });
-    return true;
-  }, [syncChannelToHardware, t]);
+    const all = scope === 'all';
+    const tones = all ? factory : factory.slice(0, 4);
+    return writeToneBatch(tones.map(preset => ({ preset })), all ? '恢复出厂音色' : '恢复第 1 组 DI', true);
+  }, [writeToneBatch]);
 
   /**
    * ★ 2026-12-08（用户报障「切回 1 组箱头没关 / 开机 1 频道过载没旁路」）：**只读**核对硬件频道表。
@@ -1891,7 +1570,7 @@ export default function Index() {
       return true;
     }
     notifyOk(
-      `硬件 16 格频道表与 App 完全一致` +
+      `硬件 16 格表内参数与 App 一致（不含 PGA）` +
       (curSwitches ? ` · 当前 ${hwSlotName(activeSlotRef.current)} 表内：${curSwitches}` : ''),
       { duration: 12000 },
     );
@@ -1918,19 +1597,20 @@ export default function Index() {
    *   首页的开关灯、旋钮、型号卡都只认这一个通道，状态由此保证一致。
    */
   const pushChannelSync = useCallback((item: LocalPreset) => {
-    setChannelSync({
-      tick: Date.now(),
-      regs: withSwitchPlan(item.registers ?? {}, item.modules as Record<string, boolean> | undefined),
+    setChannelSync((prev) => ({
+      tick: (prev?.tick ?? 0) + 1,
+      // 在界面合并型号默认值之前先补齐，防止未操作的参数随上一个型号变化。
+      regs: editableToneRegisters(withSwitchPlan(item.registers ?? {}, item.modules)),
       modules: item.modules ? { ...item.modules } : undefined,
       subModels: item.subModels ? { ...item.subModels } : undefined,
       /* ★★ v3.89（用户 2026-10-27）：「预设库只要 UI 跟随，上传的音色会包含 ED 参数，UI 跟随同步即可」。
          激励 BOOST 不在寄存器里（PGA I2C），所以它必须搭这个快照单独带过去 ——
          否则切档后首页激励旋钮还停在上一个音色的档位，而界面上的其余参数已经全换了。
-         口径：存档里是 **0…1 归一值**，首页 `values['boost'][-1]` 要的是 **0…10 档位**。 */
+         口径：存档里是 **0…1 归一值**，首页 `values['boost'][-1]` 要的是 **0…7 档位**。 */
       boost: typeof item.knobValues?.['boost']?.['BOOST'] === 'number'
         ? item.knobValues['boost']['BOOST']
         : undefined,
-    });
+    }));
   }, []);
 
   /**
@@ -1998,8 +1678,11 @@ export default function Index() {
     /* ★★ v3.59（F10）：常驻监听固件推送的 [0xEE, ch]（踩钉换档 / 硬件自身切档）。
        收到就同步档位高亮 + 用本地 16 格数据刷 UI，不写任何寄存器。
        幂等：与当前档位相同直接忽略（v3.91 起 App 不再回发 EE，只有硬件自报才会走到这里）。 */
+    const connectedLink = bleManager.linkRevision;
+    let needsInitialSync = true;
     bleManager.onChannelPush((ch) => {
-      if (ch === activeSlotRef.current) return;
+      if (!needsInitialSync && ch === activeSlotRef.current) return;
+      needsInitialSync = false;
       activeSlotRef.current = ch;
       setActiveSlot(ch);
       /* ★★ v3.70：硬件自己换了档（踩钉 / 面板）→ 硬件状态变成固件频道表内容，
@@ -2046,7 +1729,7 @@ export default function Index() {
       setTimeout(async () => {
         /* ★ 2026-11-24：500ms 内若已断开 / 换连了别的设备，这次查询作废 ——
            否则会对新设备补写 260/2、或把旧设备的频道号套到当前 UI 上。 */
-        if (bleManager.deviceId !== id) return;
+        if (bleManager.deviceId !== id || connectedLink !== bleManager.linkRevision) return;
         /* ★★★ 2026-10-31：**一次性解除"整机静音"卡死**。
            上一版 APK 把 reg260（DSP 输出静音）写进 duckOn/duckOff，一旦恢复那次
            走了早退分支，260 就永久停在 1 —— 表现是"换固件后彻底没声音，连按键切档也没声"。
@@ -2068,7 +1751,9 @@ export default function Index() {
         } catch { /* 隐私模式 / 存储不可用：跳过，不影响连接 */ }
 
         const ch = await bleManager.queryChannel();
-        if (ch !== null) {
+        if (bleManager.deviceId !== id || connectedLink !== bleManager.linkRevision) return;
+        if (ch !== null && needsInitialSync) {
+          needsInitialSync = false;
           /* ★★ v3.91（2026-10-28 用户拍板）：「收到频道数，我们 UI 响应频道就可以，
              不要回发参数给硬件」。旧实现（v3.57 F12）在这里补发 `EE <ch>` 让固件
              把该频道表整表重载进 RAM —— **已删除**。理由：
@@ -2095,12 +1780,9 @@ export default function Index() {
            预设库已经没有写入口，这条提示指向一个不存在的按钮；
            而且新模型下「App 16 格 == 硬件频道表」只由「本地库上传」维护，
            两边不一致的唯一后果由上传动作本身消除，不需要连接时再催一次。 */
-        if (ch === null) {
-          /* 查询失败时 UI 会停在本机上次的档位，与硬件实际频道可能错位 —— 诊断信息，仅工程模式可见 */
-          window.setTimeout(() => notifyDebug(
-            lang === 'en' ? 'Could not read the current channel from the device'
-                          : '未能读取硬件当前频道，界面档位可能与硬件不一致',
-          ), 900);
+        if (ch === null && needsInitialSync) {
+          notifyInfo(lang === 'en' ? 'Channel unconfirmed. Showing local settings.'
+            : '尚未收到设备频道，当前显示本地设置', { duration: 4000 });
         }
       }, 500);
     }
@@ -2256,17 +1938,13 @@ export default function Index() {
                   try {
                     if (reg === 'PGA') {
                       ok = await bleManager.writePGA(value);
-                      /* ★★ v3.88（同 v3.88 的保存口径）：写入成功就把档位记进 ref。
-                         ref 是三条链路共用的「当前激励档位」：
-                           ① 关闭激励后再开启（onBypass 读它算 lv）；
-                           ② 预设库切档（getBoostKnob）；
-                           ③ 保存音色时的兜底值。
+                      /* 写入成功后更新预设库切档与保存用的兜底档位。
                          旧实现只发帧不记账 → 用户在首页拧完激励，App 自己不知道新档位，
                          「关掉再打开」就跳回上一次载入音色的档位。 */
                       if (ok) {
                         if (!userKnobValuesRef.current['boost']) userKnobValuesRef.current['boost'] = {};
                         userKnobValuesRef.current['boost']['BOOST'] =
-                          Math.max(0, Math.min(10, Math.round(value))) / 10;
+                          clampPgaLevel(value) / 10;
                       }
                     } else {
                       ok = await bleManager.writeRegister(reg, value, 0xEA);
@@ -2299,12 +1977,8 @@ export default function Index() {
                      2026-10-20 那条注释要回写的 moduleEnabled 逻辑保留，只是挪到守卫之后。 */
                   if (!guardConnected()) return;
                   setModuleEnabled((prev) => (prev[modId] === on ? prev : { ...prev, [modId]: on }));
-                  // ★ boost 走 PGA（无寄存器）：开启 = 当前档位，关闭 = 归零
-                  if (modId === 'boost') {
-                    const lv = Math.round((userKnobValuesRef.current['boost']?.['BOOST'] ?? 0.5) * 10);
-                    bleManager.writePGA(on ? lv : 0).catch(() => {});
-                    return;
-                  }
+                  // TonePage.commitBoost 已经通过 onParam 写过 PGA，这里只需更新开关状态。
+                  if (modId === 'boost') return;
                   /* ★ 2026-10-17（用户要求）：箱头 / 箱体新增开关。
                      它们不在 MODULE_ON_OFF 里（原设计为常开），此处单独处理，
                      不改 MODULE_ON_OFF —— 那张表被预设上传时的模块裁剪逻辑依赖。
@@ -2351,17 +2025,32 @@ export default function Index() {
   return (
     <div
       data-cmp="Index"
+      /* 2026-12-08：overflow 挪到 .bfx-index-root（hidden → clip，不可被滚动，见 index.css） */
+      className="bfx-index-root"
       style={{
         /* ★ 2026-11-05：100dvh → 100%（安全区 padding 已上移到 #root，
            这样 absolute 面板不会盖住系统状态栏/导航栏）。 */
         width: '100%', maxWidth: 480, height: '100%', margin: '0 auto',
         display: 'flex', flexDirection: 'column',
-        overflow: 'hidden', position: 'relative',
+        position: 'relative',
         /* ★ 2026-10-17：整页底板色可换（默认 #24262b，由顶栏空白处点击更换） */
         background: pageBg,
         transition: 'background .22s ease',
+        /* ★ 2026-12-08（用户：换底板颜色要修好）：音色首页自带不透明的金属底，这里的 background
+           被完全盖住，点了看不出任何变化。把选中的颜色再以变量形式交给首页叠一层（tone3.css / index.css 消费）；
+           没选过颜色时不设变量，首页保持原样。 */
+        ...pageTintVars,
       }}
     >
+      {/* ★ 2026-12-08：底部安全区（Home 指示条）那一段的底色。
+          以前靠底栏自己用负 margin 往下伸，但这个根容器是裁切的 —— 伸出去的部分根本画不出来，
+          还让根容器多出一段可滚动的内容（输入框聚焦时整个界面会被滚上去 34px 回不来）。
+          现在底栏不再外伸，改由这条 fixed 色带把安全区填成和底栏同色。sa-bottom=0 时高度为 0。 */}
+      <div aria-hidden="true" style={{
+        position: 'fixed', left: 0, right: 0, bottom: 0, margin: '0 auto',
+        width: '100%', maxWidth: 480, height: 'var(--sa-bottom, 0px)',
+        background: 'var(--bfx-bar, #2c2f36)', pointerEvents: 'none', zIndex: 0,
+      }} />
       {/* ★★ v3.68：两段式全屏 —— 点下连接立刻出「正在连接」（慢呼吸），
           连上后原地切成「闪烁 → 常亮 2.1s」，再关面板进首页/教程。 */}
       <ConnectionFlash
@@ -2380,7 +2069,7 @@ export default function Index() {
       <div style={{ position: 'relative', zIndex: 1, display: 'flex', flexDirection: 'column', height: '100%' }}>
 
         {/* ── HEADER ── */}
-        <header style={{
+        <header data-home-layer="bar" style={{
           /* ★ v4.31：灰模式下底色/分隔线走变量（--bfx-bar 由 config/theme.ts 写入），
              深色模式变量不存在 → 回落原来的 #2c2f36 / #454b55，观感不变。 */
           height: 48, background: 'var(--bfx-bar, #2c2f36)',
@@ -2449,7 +2138,7 @@ export default function Index() {
             }}
             role={btConnected ? 'button' : undefined}
             aria-label={btConnected ? (lang === 'zh' ? 'BFX1（长按进入高级工程模式）' : 'BFX1 (hold for engineering)') : 'BFX1'}
-            title={btConnected ? (lang === 'zh' ? '长按进入高级工程模式 · 双击切换语言' : 'Hold for engineering · double-tap for language') : undefined}
+            title={btConnected ? (lang === 'zh' ? '单击切换深 / 灰底板 · 长按进入高级工程模式' : 'Tap: dark / grey panels · hold: engineering') : undefined}
             style={{ display: 'flex', alignItems: 'center', gap: 8,
               cursor: btConnected ? 'pointer' : 'default', flexShrink: 0,
               pointerEvents: btConnected ? 'auto' : 'none',
@@ -2477,7 +2166,12 @@ export default function Index() {
 
           {/* 弹性空档 —— ★ 2026-10-17（用户要求）：点这里换整页底板颜色 */}
           <div
-            onPointerUp={() => rollAccent(BG_ID, pageBg)}
+            /* 2026-12-08：onPointerUp → onClick。别的弹层在按下时关闭后，孤立的 pointerup 会落到这里误换颜色 */
+            onClick={() => {
+              if (!rollAccent(BG_ID, pageBg)) {
+                notifyInfo(lang === 'zh' ? '配色已锁定（长按「音色」解锁）' : 'Colours locked (hold TONE to unlock)', { duration: 1400 });
+              }
+            }}
             role="button"
             aria-label={lang === 'zh' ? '更换底板颜色' : 'Change background color'}
             title={lang === 'zh' ? '点这里换底板颜色' : 'Tap to change background'}
@@ -2548,7 +2242,9 @@ export default function Index() {
             data-tour="btn-bt"
             onClick={() => setActivePanel(p => p === 'bluetooth' ? null : 'bluetooth')}
             title={lang === 'zh' ? '蓝牙连接' : 'Bluetooth'}
-            aria-label={btConnected ? '蓝牙已连接' : '蓝牙未连接'}
+            aria-label={lang === 'zh'
+              ? (btConnected ? '蓝牙已连接' : '蓝牙未连接')
+              : (btConnected ? 'Bluetooth connected' : 'Bluetooth not connected')}
             style={{
               width: 44, height: 44, padding: 0, border: 'none', background: 'transparent',
               display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -2610,7 +2306,9 @@ export default function Index() {
             /* ★★ v3.81（P2-16）：原来 `top: 62` 正好等于面板容器顶边，
                而浮条 zIndex 70 > 面板 50 → 直接压住库面板的标题栏和右上「×」，
                用户在社区里试用后关不掉面板。面板打开时下移到标题栏（52）之下。 */
-            position: 'fixed', left: 8, right: 8, top: activePanel ? 116 : 62, zIndex: 70,
+            /* ★ 2026-12-08：加上 --sa-top。原来是写死的像素，带刘海 / 灵动岛的 iPhone 上顶栏在
+               sa-top 之下，浮条会整条盖在顶栏上（语言 / 蓝牙 / 账号都被挡住）。 */
+            position: 'fixed', left: 8, right: 8, top: `calc(var(--sa-top, 0px) + ${activePanel ? 116 : 62}px)`, zIndex: 70,
             display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px',
             borderRadius: 12, background: 'rgba(16,18,22,0.96)',
             border: '1px solid rgba(240,111,33,0.55)',
@@ -2753,7 +2451,7 @@ export default function Index() {
                 onUploadToPreset={handleUploadLocalToPreset}
                 /* ★ 2026-11-16：四组上传 —— 一次覆盖硬件 1a–4d 全部 16 档 */
                 onUploadAllGroups={handleUploadAllLocalGroups}
-                /* ★ 2026-11-17 v4.24：恢复出厂音色（下发冻结的出厂16档，不读当前库） */
+                /* 恢复选定的出厂音色，不读当前库。 */
                 onRestoreFactory={handleRestoreFactory}
                 /* ★ 2026-12-08：只读核对硬件 16 格频道表 */
                 onVerifyTables={handleVerifyTables}
@@ -2885,7 +2583,7 @@ export default function Index() {
         {connectHint && (
           <div style={{
             position: 'fixed', left: connectHint.x, top: connectHint.y,
-            transform: 'translate(-50%, calc(-100% - 10px))',
+            transform: connectHint.below ? 'translate(-50%, 26px)' : 'translate(-50%, calc(-100% - 10px))',
             zIndex: 999, pointerEvents: 'none',
             display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3,
             padding: '7px 12px', borderRadius: 12,
@@ -2905,14 +2603,13 @@ export default function Index() {
             延伸穿过这段 padding 到物理屏底，同时用等量的 padding-bottom 把按钮
             内容顶回安全区上方 —— 既贴底又不被 Home 指示条挡住。
             sa-bottom=0 的机型（浏览器/Android 无手势条）计算后仍是原样，无副作用。 */}
-        <div style={{
+        <div data-home-layer="bar" style={{
           /* ★ v4.31：底栏与顶栏、底板同色（--bfx-bar） */
           flexShrink: 0, background: 'var(--bfx-bar, #2c2f36)',
           borderTop: '1px solid var(--bfx-bar-line, #454b55)',
           display: 'flex', alignItems: 'stretch', gap: 4,
+          /* 2026-12-08：不再用负 margin 伸进安全区（见根容器里那条 fixed 色带的说明） */
           padding: '3px 6px 5px',
-          marginBottom: 'calc(-1 * var(--sa-bottom, 0px))',
-          paddingBottom: 'calc(5px + var(--sa-bottom, 0px))',
         }}>
           {/* 1. TONE — 四分区音色链路首页 */}
           {/* ★ 2026-10-17（用户要求）：双击 = 复位默认配色，长按 600ms = 锁定/解锁配色。
@@ -2964,7 +2661,7 @@ export default function Index() {
             onClick={(e) => { if (!uiConnected) { showConnectHint(e); return; } setActivePanel(p => p === 'library' ? null : 'library'); }}
             style={{ ...tabBtnStyle(activePanel === 'library' && uiConnected), opacity: uiConnected ? 1 : 0.35, cursor: uiConnected ? 'pointer' : 'not-allowed' }}>
             <LayoutGridIcon size={21} color={uiConnected && activePanel === 'library' ? '#F06F21' : 'rgba(154,160,166,0.75)'} />
-            <span style={tabLabelStyle(activePanel === 'library' && uiConnected)}>{lang === 'zh' ? LOCAL_BANK_ZH : LOCAL_BANK_EN}</span>
+            <span style={tabLabelStyle(activePanel === 'library' && uiConnected)}>{lang === 'zh' ? LOCAL_BANK_ZH : LOCAL_BANK_TAB_EN}</span>
             {/* ★ WO-17：已加载本地预设时在 tab 上显示状态点（不用外部提示） */}
             {bankApplied && (
               <span style={{
@@ -3022,7 +2719,8 @@ export default function Index() {
 
     {/* ── Exit confirmation dialog ── */}
     {showExitDialog && (
-      <div style={{ position: 'fixed', inset: 0, zIndex: 300, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+      /* 2026-12-08：z 300 → 9100。要压过更新提示（z9000）：强制更新时返回键弹出的退出框以前被它盖住，看不见也点不到 */
+      <div style={{ position: 'fixed', inset: 0, zIndex: 9100, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }}>
         <div style={{ background: '#2c2f36', borderRadius: 16, border: '1px solid #454b55', padding: '26px 28px', textAlign: 'center', maxWidth: 300, width: '100%', boxShadow: '0 20px 60px rgba(0,0,0,0.6)' }}>
           <div style={{ fontSize: 16, fontWeight: 700, color: '#F2F4F8', marginBottom: 8, fontFamily: '"Barlow-Regular_2",sans-serif' }}>{t('exit.title')}</div>
           <div style={{ fontSize: 13, color: '#c2c9d6', marginBottom: 20 }}>{t('exit.msg')}</div>
@@ -3090,7 +2788,8 @@ function readAccountName(): string {
 
 function tabBtnStyle(active: boolean): React.CSSProperties {
   return {
-    flex: 1, height: 50, display: 'flex', flexDirection: 'column', alignItems: 'center',
+    /* minWidth:0 —— 四个标签严格等分；不加的话文字最长的那格会按内容撑开，把其余三格挤窄 */
+    flex: 1, minWidth: 0, height: 50, display: 'flex', flexDirection: 'column', alignItems: 'center',
     justifyContent: 'center', gap: 3, borderRadius: 12, cursor: 'pointer', border: 'none',
     background: active ? 'rgba(240,111,33,0.10)' : 'transparent',
     position: 'relative' as const, transition: 'all 0.12s',

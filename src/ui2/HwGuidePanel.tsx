@@ -345,8 +345,8 @@ export default function HwGuidePanel({ open, tutorial = false, onClose, lang = '
           <button
             onClick={() => { if (playing) stopDemo(); else void runDemo(); }}
             style={{
-              flex: 1, padding: '9px 12px', borderRadius: 10, fontFamily: FONT,
-              fontSize: 12, fontWeight: 700, letterSpacing: 0.3,
+              flex: 1, minWidth: 0, padding: '9px 12px', borderRadius: 10, fontFamily: FONT,
+              fontSize: 12, fontWeight: 700, letterSpacing: 0.3, whiteSpace: 'nowrap',
               background: playing ? 'transparent' : ORANGE,
               border: `1px solid ${playing ? LINE : ORANGE}`,
               color: playing ? TEXT2 : '#fff',
@@ -357,6 +357,7 @@ export default function HwGuidePanel({ open, tutorial = false, onClose, lang = '
             style={{
               padding: '9px 12px', borderRadius: 10, background: 'transparent',
               border: `1px solid ${LINE}`, color: TEXT2, fontSize: 12, fontFamily: FONT,
+              whiteSpace: 'nowrap', flexShrink: 0,
             }}
           >{zh ? '重置' : 'Reset'}</button>
           <div style={{ display: 'flex', gap: 4 }}>

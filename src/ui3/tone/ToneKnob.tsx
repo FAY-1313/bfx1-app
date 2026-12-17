@@ -143,7 +143,12 @@ export default function ToneKnob({
     if (!s || disabled) return;
     lastYRef.current = e.clientY;
     const dy = s.y - e.clientY;
-    if (Math.abs(dy) > 2) s.moved = true;
+    /* ★ 2026-12-08：死区。以前 1–2px 的抖动也会改界面值，但抬手时因为「没算拖动」而不提交 ——
+       界面变了、硬件没写。现在没越过死区之前不改任何值。 */
+    if (!s.moved) {
+      if (Math.abs(dy) <= 2) return;
+      s.moved = true;
+    }
     const scale = fineRef.current ? 0.32 : 1;
     const next = clamp01(s.v + (dy / 200) * scale);
     latestRef.current = next;
@@ -175,12 +180,22 @@ export default function ToneKnob({
     commit(current, s.v);
   };
 
+  /* ★ 2026-12-08：拖动被系统打断（安卓侧滑返回手势、下拉通知栏、来电 → pointercancel，
+     或指针捕获被夺走 → lostpointercapture）时**回滚到按下时的值**。
+     以前只清状态：界面停在拖到一半的值，而大多数旋钮此时还没写硬件，两边不一致。
+     回滚走 onChange —— 拖动即写的旋钮（总音量）会把原值再写回去，其余旋钮只还原界面。
+     正常抬手时 up() 已经清掉 startRef，后到的 lostpointercapture 在这里是空操作。 */
   const cancel = () => {
+    const s = startRef.current;
     clearTimer();
     fineRef.current = false;
     setDragging(false);
     setBubbleAt(null);
     startRef.current = null;
+    if (s && s.moved) {
+      latestRef.current = s.v;
+      onChange?.(s.v);
+    }
   };
 
   const key = (e: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -224,6 +239,7 @@ export default function ToneKnob({
         onPointerMove={move}
         onPointerUp={up}
         onPointerCancel={cancel}
+        onLostPointerCapture={cancel}
         onKeyDown={key}
       >
         <div className="t3k-ring">

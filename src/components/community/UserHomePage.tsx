@@ -39,7 +39,7 @@ export default function UserHomePage({
   return (
     <div style={{ position: 'absolute', inset: 0, background: C.bg, display: 'flex', flexDirection: 'column', zIndex: 6 }}>
       <div style={{ height: 52, display: 'flex', alignItems: 'center', gap: 4, padding: '0 8px', flexShrink: 0 }}>
-        <button onClick={onBack} style={{ width: 42, height: 42, borderRadius: 12, border: 'none', background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <button onClick={onBack} aria-label={zh ? '返回' : 'Back'} style={{ width: 42, height: 42, borderRadius: 12, border: 'none', background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <IconBack />
         </button>
         <span style={{ fontSize: 12.5, fontWeight: 700, color: C.text2, fontFamily: C.font }}>{zh ? 'TA 的主页' : "User's Profile"}</span>
@@ -120,6 +120,7 @@ export default function UserHomePage({
             officialName={officialName}
             onOpen={() => onOpenTone(tn)}
             onTrial={() => onTrialTone(tn)}
+            lang={lang}
           />
         ))}
       </div>

@@ -2,7 +2,8 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useI18n } from '../../i18n';
 import { EA_WRITE_MS } from '../../config/writeTiming';
-import { orderBypassSplit, splitBypassTail, switchWindowMs } from '../../data/passThrough';
+import { clampPgaLevel, PGA_MAX_LEVEL } from '../../services/protocol/frames';
+import { REVERB_ON_DEFAULTS, orderBypassSplit, splitBypassTail, switchWindowMs } from '../../data/passThrough';
 import { notifyAt, notifyErr, notifyInfo, notifyOk } from '../../services/feedback';
 import { bleManager } from '../../services/bleService';
 import { PRE_BYPASS_FX } from '../../services/switchPacks';
@@ -31,6 +32,7 @@ import {
 import { familyTitle, knobValueText, pickerTitle, rowPrimary, t3 } from './toneI18n';
 import { FlipHorizontal2Icon } from 'lucide-react';
 import FxPresetSheet from './FxPresetSheet';
+import { useBackdropClose, useOverlay } from '../../hooks/useOverlay';
 import ToneKnob from './ToneKnob';
 import PickerSheet from './PickerSheet';
 import AmpFace from './AmpFace';
@@ -50,9 +52,9 @@ const DEFAULT_ON: Record<string, boolean> = {
   boost: false,
   'amp-head': true,
   cabinet: true,
-  chorus: true,
-  delay: true,
-  reverb: true,
+  chorus: false,
+  delay: false,
+  reverb: false,
 };
 
 const BYPASS_REGS: Partial<Record<HomeFamily, readonly number[]>> = {
@@ -106,11 +108,11 @@ function snapKey(family: HomeFamily, key: string): string {
 }
 
 function readPairLinked(): boolean {
-  /* 默认开启箱头/箱体同步；只有用户明确关闭过（写入 '0'）才保持关闭。 */
+  /* ★ 2026-12-08（用户拍板）：**默认不关联**；只有用户明确打开过（写入 '1'）才关联。
+     以前默认开启 —— 翻看箱体会连带换箱头、箱头旋钮回默认，新用户容易被吓到。 */
   try {
-    const v = localStorage.getItem(LINK_KEY);
-    return v === null ? true : v === '1';
-  } catch { return true; }
+    return localStorage.getItem(LINK_KEY) === '1';
+  } catch { return false; }
 }
 
 interface Stored {
@@ -118,6 +120,9 @@ interface Stored {
   on?: Record<string, boolean>;
   gate?: number;
   boost?: number;
+  /** ★ 2026-12-08：噪声门 / 激励关闭前的旋钮值，再打开时还原 */
+  gateLast?: number;
+  boostLast?: number;
 }
 
 interface ToneSync {
@@ -225,7 +230,9 @@ function TonePage({
       values: valuesState,
       regs: regsState,
       gate: typeof stored.gate === 'number' ? clamp01(stored.gate) : 0.5,
-      boost: typeof stored.boost === 'number' ? clamp01(stored.boost) : 0.5,
+      boost: typeof stored.boost === 'number' ? clampPgaLevel(stored.boost * 10) / 10 : 0.5,
+      gateLast: typeof stored.gateLast === 'number' ? clamp01(stored.gateLast) : 0,
+      boostLast: typeof stored.boostLast === 'number' ? clampPgaLevel(stored.boostLast * 10) / 10 : 0,
       pairLinked,
     };
   }, []);
@@ -272,6 +279,15 @@ function TonePage({
   const syncRef = useRef(sync);
   const smCbRef = useRef(onSubModelsChange);
   const pairRef = useRef(pairLinked);
+  /* ★ 2026-12-08（用户拍板「要记住原值」）：噪声门 / 激励是「旋钮到 0 = 关」的口径，
+     以前关掉再开固定回 1 档、原值丢失。这里记住最近一次非 0 的值，开关打开时还原。 */
+  const lastOnRef = useRef<{ gate: number; boost: number }>({
+    gate: boot.gate > 0.001 ? boot.gate : boot.gateLast,
+    boost: boot.boost > 0.001 ? boot.boost : boot.boostLast,
+  });
+  /* 不管值是谁改的（拖旋钮、载入音色、从硬件同步），只要非 0 就记下来 */
+  useEffect(() => { if (gate > 0.001) lastOnRef.current.gate = gate; }, [gate]);
+  useEffect(() => { if (boost > 0.001) lastOnRef.current.boost = boost; }, [boost]);
   selRef.current = sel;
   onRef.current = on;
   valuesRef.current = values;
@@ -459,8 +475,10 @@ function TonePage({
       try { window.localStorage.setItem(SNAP_KEY, JSON.stringify(next)); } catch { /* ignore */ }
       return next;
     });
-    notifyOk(`已保存当前${family === 'amp-head' ? '箱头' : '箱体'}参数`);
-  }, []);
+    notifyOk(lang === 'en'
+      ? `Saved current ${family === 'amp-head' ? 'amp' : 'cab'} settings`
+      : `已保存当前${family === 'amp-head' ? '箱头' : '箱体'}参数`);
+  }, [lang]);
 
   const resetRow = useCallback(async (family: HomeFamily, row: ToneRow): Promise<void> => {
     if (!requireOnline()) return;
@@ -470,7 +488,9 @@ function TonePage({
     setValues((prev) => ({ ...prev, [family]: { ...row.defaults } }));
     const label = `${familyTitle(lang, family)} · ${rowPrimary(lang, row)} · RESET`;
     await withOutputMute(() => sendAll(regs, label, family, true));
-    notifyOk(`已恢复当前${family === 'amp-head' ? '箱头' : '箱体'}基础参数`);
+    notifyOk(lang === 'en'
+      ? `${family === 'amp-head' ? 'Amp' : 'Cab'} reset to base settings`
+      : `已恢复当前${family === 'amp-head' ? '箱头' : '箱体'}基础参数`);
   }, [isBusy, lang, requireOnline, sendAll, withOutputMute]);
 
   const recallSnapshot = useCallback(async (family: HomeFamily, row: ToneRow): Promise<void> => {
@@ -490,7 +510,9 @@ function TonePage({
     }));
     const label = `${familyTitle(lang, family)} · ${rowPrimary(lang, row)} · CURRENT`;
     await withOutputMute(() => sendAll(regs, label, family, true));
-    notifyOk(`已载入当前${family === 'amp-head' ? '箱头' : '箱体'}参数`);
+    notifyOk(lang === 'en'
+      ? `Loaded saved ${family === 'amp-head' ? 'amp' : 'cab'} settings`
+      : `已载入当前${family === 'amp-head' ? '箱头' : '箱体'}参数`);
   }, [isBusy, lang, requireOnline, sendAll, snaps, withOutputMute]);
 
   const handleSnapshot = useCallback((family: HomeFamily, row: ToneRow): void => {
@@ -539,6 +561,8 @@ function TonePage({
         setRowRegs((prev) => {
           const cur = { ...prev[family] };
           for (const addr of addrs) cur[addr] = next ? 0 : 1;
+          // 与 Index.ensureReverbMix 实际发出的默认值同步。
+          if (family === 'reverb' && next && !cur[229]) cur[229] = REVERB_ON_DEFAULTS[229];
           return { ...prev, [family]: cur };
         });
       }
@@ -561,7 +585,7 @@ function TonePage({
     setFxPreset((prev) => ({ ...prev, [family]: index }));
     setFxNameOverride((prev) => ({ ...prev, [family]: undefined }));
     await sendAll(regs, `${familyTitle(lang, family)} · ${preset.name}`, family, false);
-    notifyOk(`${family === 'chorus' ? '合唱' : family === 'delay' ? '延迟' : '混响'} · ${preset.name}`);
+    notifyOk(`${familyTitle(lang, family)} · ${preset.name}`);
     setPresetSheet(null);
   }, [isBusy, lang, requireOnline, sendAll]);
 
@@ -605,6 +629,7 @@ function TonePage({
     let ok = false;
     try { ok = await onParam(1, value, 'noise-gate'); } catch { ok = false; }
     if (ok) {
+      if (v > 0.001) lastOnRef.current.gate = clamp01(v);
       setGate(clamp01(v));
       /* 噪声门：旋钮 0 = 关闭，>0 = 自动开；灯跟随模块状态。 */
       const nextOn = v > 0.001;
@@ -619,13 +644,14 @@ function TonePage({
   const commitBoost = useCallback(async (v: number, rect?: DOMRect) => {
     if (!requireOnline()) return;
     if (isBusy()) return;
-    const value = Math.round(clamp01(v) * 10);
+    const value = clampPgaLevel(v * 10);
     let ok = false;
     try { ok = await onParam('PGA', value, 'boost'); } catch { ok = false; }
     if (ok) {
-      setBoost(clamp01(v));
+      if (value > 0) lastOnRef.current.boost = value / 10;
+      setBoost(value / 10);
       /* 激励：旋钮 0 = 关闭，>0 = 自动开。 */
-      const nextOn = v > 0.001;
+      const nextOn = value > 0;
       if (!!onRef.current.boost !== nextOn) {
         setOn((prev) => ({ ...prev, boost: nextOn }));
         onBypass('boost', nextOn);
@@ -829,7 +855,7 @@ function TonePage({
        旧写法只看 boost 数值：模块关但数值非 0 时灯是亮的；音色没带 boost（线材直通档）时
        旋钮还停在上一个音色的档位，而硬件已经写成 0 档。 */
     {
-      const bv = typeof s.boost === 'number' ? clamp01(s.boost) : 0;
+      const bv = clampPgaLevel((s.boost ?? 0) * 10) / 10;
       const bOn = bv > 0 && s.modules?.boost !== false;
       setBoost(bOn ? bv : 0);
       nextOn.boost = bOn;
@@ -850,8 +876,8 @@ function TonePage({
   }, [boost, gate, masterValue, on, rowRegs]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setUiSnapshot(snapshot, on, smKeys), 120);
-    return () => window.clearTimeout(timer);
+    // 快照只替换内存引用，立即发布，避免快速保存读到上一个频道。
+    setUiSnapshot(snapshot, on, smKeys);
   }, [on, smKeys, snapshot]);
 
   useEffect(() => {
@@ -860,7 +886,10 @@ function TonePage({
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(SESSION_KEY, JSON.stringify({ sel, on, gate, boost }));
+      window.localStorage.setItem(SESSION_KEY, JSON.stringify({
+        sel, on, gate, boost,
+        gateLast: lastOnRef.current.gate, boostLast: lastOnRef.current.boost,
+      }));
     } catch { /* storage unavailable */ }
   }, [boost, gate, on, sel]);
 
@@ -872,6 +901,11 @@ function TonePage({
   }, [extOpen]);
 
   const extras = ampRow.knobs.slice(7);
+  /* ★ 2026-12-08：弹层统一接入（返回键 + 屏蔽首页 + click 关闭），说明见 services/overlayStack.ts */
+  const extBackdrop = useBackdropClose(() => setExtOpen(false));
+  useOverlay(extOpen && extras.length > 0, () => setExtOpen(false));
+  /* 箱体展开是原地展开、没有遮罩，只接返回键（先收起） */
+  useOverlay(cabOpen, () => setCabOpen(false), { block: false });
   /* ★ 2026-11-16：翻面开关（同时只翻一张卡）+ 离线提示 */
   const toggleFlip = (family: 'overdrive' | 'amp-head') => setFlip((v) => (v === family ? null : family));
   const offlinePreEqHint = !btConnected
@@ -884,7 +918,7 @@ function TonePage({
   const masterTitle = t3(lang, 'master');
 
   return (
-    <div className="t3page">
+    <div className="t3page" data-home-layer="tone">
       <div className="t3wrap">
         <section className="t3sec t3sec-quick">
           <div className="t3grid t3grid-3 t3quickbar">
@@ -894,7 +928,7 @@ function TonePage({
               variant="t3quick-gate"
               accent="#9fb4c7"
               on={on['noise-gate'] !== false && gate > 0.001}
-              onToggle={(r) => { void commitGate(on['noise-gate'] !== false && gate > 0.001 ? 0 : (gate > 0.001 ? gate : 0.1), r); }}
+              onToggle={(r) => { void commitGate(on['noise-gate'] !== false && gate > 0.001 ? 0 : (gate > 0.001 ? gate : (lastOnRef.current.gate > 0.001 ? lastOnRef.current.gate : 0.1)), r); }}
               toggleAria={`${gateTitle} ${t3(lang, on['noise-gate'] !== false && gate > 0.001 ? 'on' : 'off')}`}
               knobLabel={t3(lang, 'gateThreshold')}
               hideKnobLabel
@@ -910,15 +944,15 @@ function TonePage({
               variant="t3quick-boost"
               accent="#7ee787"
               on={!!on.boost && boost > 0.001}
-              onToggle={(r) => { void commitBoost(!!on.boost && boost > 0.001 ? 0 : (boost > 0.001 ? boost : 0.1), r); }}
+              onToggle={(r) => { void commitBoost(!!on.boost && boost > 0.001 ? 0 : (boost > 0.001 ? boost : (lastOnRef.current.boost > 0.001 ? lastOnRef.current.boost : 0.1)), r); }}
               toggleAria={`${boostTitle} ${t3(lang, !!on.boost && boost > 0.001 ? 'on' : 'off')}`}
               knobLabel={t3(lang, 'boostLevel')}
               hideKnobLabel
-              value={boost}
-              defaultValue={0.5}
-              formatValue={(v) => String(Math.round(v * 10))}
-              onChange={setBoost}
-              onCommit={(v) => { void commitBoost(v); }}
+              value={boost * 10 / PGA_MAX_LEVEL}
+              defaultValue={5 / PGA_MAX_LEVEL}
+              formatValue={(v) => String(clampPgaLevel(v * PGA_MAX_LEVEL))}
+              onChange={(v) => setBoost(v * PGA_MAX_LEVEL / 10)}
+              onCommit={(v) => { void commitBoost(v * PGA_MAX_LEVEL / 10); }}
             />
             <QuickCard
               lang={lang}
@@ -982,34 +1016,9 @@ function TonePage({
                     onKnobCommit={(label, v) => { void commitKnob('overdrive', label, v); }}
                   />
                 </div>
-                <div className="t3flip-back" aria-hidden={flip !== 'overdrive'}>
-                  {flip === 'overdrive' && (
-                    <PreEqPanel
-                      lang={lang}
-                      row={selected.overdrive}
-                      words={preEqWords}
-                      saveName={preEqSaveName}
-                      isVariant={preEqIsVariant}
-                      saving={savingVariant}
-                      offlineHint={offlinePreEqHint}
-                      onKnobChange={handlePreEqChange}
-                      onKnobCommit={(a, n) => { void handlePreEqCommit(a, n); }}
-                      onSave={() => { void savePreEqVariant(); }}
-                    />
-                  )}
-                </div>
               </div>
-              <button
-                type="button"
-                className="t3flip-btn"
-                onClick={() => toggleFlip('overdrive')}
-                aria-label={flip === 'overdrive'
-                  ? (lang === 'en' ? 'Back to knobs' : '返回正面')
-                  : (lang === 'en' ? 'Hidden PRE EQ' : '隐藏参数 PRE EQ')}
-                title={lang === 'en' ? 'Hidden PRE EQ' : '隐藏参数 PRE EQ'}
-              >
-                <FlipHorizontal2Icon size={13} />
-              </button>
+              {/* ★ 2026-12-08（用户拍板）：过载 / 箱头左下角的「隐藏参数 PRE EQ」翻面入口取消，
+                  背面面板不再渲染。外层 t3flip-* 容器保留，只为不动现有布局。 */}
             </div>
           </div>
         </section>
@@ -1035,34 +1044,7 @@ function TonePage({
                   onToggleLink={togglePairLink}
                 />
               </div>
-              <div className="t3flip-back" aria-hidden={flip !== 'amp-head'}>
-                {flip === 'amp-head' && (
-                  <PreEqPanel
-                    lang={lang}
-                    row={selected['amp-head']}
-                    words={preEqWords}
-                    saveName={preEqSaveName}
-                    isVariant={preEqIsVariant}
-                    saving={savingVariant}
-                    offlineHint={offlinePreEqHint}
-                    onKnobChange={handlePreEqChange}
-                    onKnobCommit={(a, n) => { void handlePreEqCommit(a, n); }}
-                    onSave={() => { void savePreEqVariant(); }}
-                  />
-                )}
-              </div>
             </div>
-            <button
-              type="button"
-              className="t3flip-btn"
-              onClick={() => toggleFlip('amp-head')}
-              aria-label={flip === 'amp-head'
-                ? (lang === 'en' ? 'Back to knobs' : '返回正面')
-                : (lang === 'en' ? 'Hidden PRE EQ' : '隐藏参数 PRE EQ')}
-              title={lang === 'en' ? 'Hidden PRE EQ' : '隐藏参数 PRE EQ'}
-            >
-              <FlipHorizontal2Icon size={13} />
-            </button>
           </div>
         </section>
 
@@ -1163,7 +1145,7 @@ function TonePage({
       {extOpen && extras.length > 0 && createPortal(
         <div
           className="t3sheet-backdrop"
-          onPointerDown={(e) => { if (e.target === e.currentTarget) setExtOpen(false); }}
+          {...extBackdrop}
         >
           <section className="t3sheet t3ext" role="dialog" aria-modal="true" aria-label={t3(lang, 'extended')}>
             <div className="t3sheet-grip" aria-hidden="true" />

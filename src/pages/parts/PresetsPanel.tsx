@@ -2,9 +2,10 @@ import { useState, useEffect } from 'react';
 import { AudioWaveformIcon, TimerIcon } from 'lucide-react';
 import { notifyOk, notifyErr } from '../../services/feedback';
 import { useI18n } from '../../i18n';
+import { useOverlay } from '../../hooks/useOverlay';
 import { switchCostMs } from '../../data/switchCost';
 import { presetEdgeCost } from '../../data/presetSwitchCost';
-import { savePresetLocal, loadPresetsLocal, markChannelClean, getDirtyChannels, getLocalBankApplied, setLocalBankApplied, getPresetUserSlots } from '../../services/localPresets';
+import { savePresetLocal, loadPresetsLocal, getDirtyChannels, getLocalBankApplied, setLocalBankApplied, getPresetUserSlots } from '../../services/localPresets';
 import { buildBuiltinPresets } from '../../data/builtinPresets';
 import { beginBusy, endBusy, endBusyAfter, isBusy } from '../../services/switchBusy';
 import { clearDrift } from '../../services/drift';
@@ -312,15 +313,10 @@ function PresetsPanel({ visible, onClose, presetRev, connectedDeviceId, register
          否则装一次新 APK 就把上传的音色换回出厂值，而硬件频道表没变（硬件只由本地上传写），
          App 显示与听感立刻岔开。 */
       const userSlots = new Set(getPresetUserSlots());
+      // 本地初始化没有设备回执，不能覆盖待确认频道的旧模板或清除其未同步状态。
+      const pending = new Set(getDirtyChannels());
       for (const p of built) {
-        if (userSlots.has(p.slot)) continue;
-        savePresetLocal(p);
-        /* ★★ v3.59（F11，2026-10-24 用户拍板）：**播种不再标脏**。
-         新模型下预设库不写硬件，App 的 16 格与硬件频道表同源（内置预设 = 出厂基准），
-         默认就是「已同步」。旧版每升级一次就把 16 格全刷成黄色「未同步」，
-         而唯一的清黄入口是「写入硬件」—— 那个动作已经不需要了。
-         现在只有「本地库上传硬件失败」才会把某一格标脏。 */
-        markChannelClean(p.slot);
+        if (!userSlots.has(p.slot) && !pending.has(p.slot)) savePresetLocal(p);
       }
       try { localStorage.setItem(SEED_VER_KEY, PRESET_SEED_CONTENT_VER); } catch { /* 隐私模式忽略 */ }
       list = loadPresetsLocal();
@@ -355,6 +351,11 @@ function PresetsPanel({ visible, onClose, presetRev, connectedDeviceId, register
      一旦它也能写硬件，App 侧模板与固件频道表就有第二条写入路径 → 必然出现逻辑偏差。
      现在唯一能改硬件的动作是「本地库 → 上传」，它写完同时更新预设库同槽模板。 */
   /* 说明：`saving` / `buildSnapshot` 仍保留（供别处/调试复用），但已无 UI 入口调用。 */
+
+  /* ★ 2026-12-08：TONE3000 公告接返回键（先关公告，再按才关预设库）；
+     预设库被关掉时公告状态一并复位 —— 以前状态留着，下次打开预设库公告又自己弹出来。 */
+  useOverlay(visible && showNamNotice, () => setShowNamNotice(false), { block: false });
+  useEffect(() => { if (!visible) setShowNamNotice(false); }, [visible]);
 
   if (!visible) return null;
 

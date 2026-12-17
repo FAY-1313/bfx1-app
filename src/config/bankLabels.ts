@@ -10,3 +10,6 @@
  */
 export const LOCAL_BANK_ZH = '我的音色库';
 export const LOCAL_BANK_EN = 'MY TONE LIBRARY';
+/** ★ 2026-12-08（用户同意）：**底栏标签**专用的英文短名。
+ *  全称 124px 宽，会把另外三个标签挤窄，320 宽的手机上四个词首尾相接；面板标题、弹框仍用全称。 */
+export const LOCAL_BANK_TAB_EN = 'LIBRARY';

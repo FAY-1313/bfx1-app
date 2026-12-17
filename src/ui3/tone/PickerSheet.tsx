@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import type { Lang } from '../../i18n';
 import type { ToneFamily, ToneRow } from './toneCatalog';
 import ModelThumb from './ModelThumb';
+import { useBackdropClose, useOverlay } from '../../hooks/useOverlay';
 import {
   groupLabel, modelsCountText, rowCaptureName, rowDesc, rowPrimary, rowSubtitle, t3,
 } from './toneI18n';
@@ -41,6 +42,11 @@ export default function PickerSheet({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
+
+  /* ★ 2026-12-08：统一接入弹层栈（返回键先关弹层 + 打开期间屏蔽首页）；
+     遮罩改为 click 关闭，见 hooks/useOverlay.ts 的说明。 */
+  useOverlay(open, onClose);
+  const backdrop = useBackdropClose(onClose);
 
   const groups = useMemo(() => {
     const seen: string[] = [];
@@ -86,7 +92,7 @@ export default function PickerSheet({
   };
 
   return createPortal(
-    <div className="t3sheet-backdrop" onPointerDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <div className="t3sheet-backdrop" {...backdrop}>
       <section className="t3sheet" role="dialog" aria-modal="true" aria-label={title}>
         <div className="t3sheet-grip" aria-hidden="true" />
         <header className="t3sheet-head">

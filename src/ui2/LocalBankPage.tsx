@@ -18,7 +18,10 @@
  * 存储：services/localPresets.ts 的 bfx_localBank16
  */
 import { useState, useEffect, useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
+import { useOverlay } from '../hooks/useOverlay';
 import { useI18n } from '../i18n';
+import type { FactoryScope } from '../data/factoryBank2026';
 import { seedLocalBankOnce } from '../data/builtinPresets';
 import { PanelHeader } from '../ui/PanelHeader';
 /* ★ 2026-11-05（用户拍板「统一整改」）：通用弹窗容器 —— 卡片限高 + 中间可滚动 +
@@ -102,8 +105,8 @@ interface Props {
   onUploadToPreset?: (slot: number, mode?: 'one' | 'group', dst?: number) => Promise<boolean> | void;
   /** ★ 2026-11-16（用户要求）：四组上传 —— 本地库 1–16 一次覆盖硬件 1a–4d 全部 16 档 */
   onUploadAllGroups?: () => Promise<boolean> | void;
-  /** ★ 2026-11-17 v4.24：恢复出厂音色 —— 下发冻结的出厂 16 档，不读当前库 */
-  onRestoreFactory?: () => Promise<boolean> | void;
+  /** 按确认范围恢复第 1 组 DI 或全部 16 档，不读当前库。 */
+  onRestoreFactory?: (scope: FactoryScope) => Promise<boolean> | void;
   /** ★ 2026-12-08：只读核对硬件 16 格频道表（不写入） */
   onVerifyTables?: () => Promise<boolean> | void;
 }
@@ -127,19 +130,22 @@ export default function LocalBankPage({
   /* ★★ v3.68（用户拍板 ABCD）：本地库不再自绘提示条 —— 统一走底部胶囊。
      notice state 与自绘节点都已删除，flash 直接转发到 services/feedback.ts。 */
   const flash = (text: string, ok = true) => { if (ok) notifyOk(text); else notifyErr(text); };
+  /** 2026-12-08：本页提示以前全部写死中文，英文界面也弹中文 —— 统一过这个小工具 */
+  const L = (zh: string, en: string) => (lang === 'en' ? en : zh);
   const [renamingSlot, setRenamingSlot] = useState<number | null>(null);
   const [renameText, setRenameText] = useState('');
   /* ★★ v3.62（2026-10-24 用户拍板）：保存 / 上传都要有确认提示框 ——
        保存：告知保存位置 + 重命名方式（长按格子 0.5 秒）
        上传：告知这是把当前频道参数以 EB 发给硬件，并整组同步 4 格 */
-  const [dlg, setDlg] = useState<'save' | 'upload' | 'uploadAll' | null>(null);
-  /* ★★★ 2026-11-03（用户拍板）：**取消单频道上传，只保留整组上传**。
-       原因：单格写入会让目标组内 4 格箱头/箱体型号不一致，
-       固件切档就得重建箱头 + 35 段箱体，组内快切直接失效。
-       现在弹框只有一步：选 B/C/D 哪一组（A 组 1–4 是直通基准，不可覆盖）。 */
+  const [dlg, setDlg] = useState<'save' | 'upload' | 'restore' | null>(null);
+  const [restoreScope, setRestoreScope] = useState<FactoryScope>('di');
   const [upDst, setUpDst] = useState<number | null>(null);
   /** 保存框里编辑中的名称（默认取当前格名字，用户可改） */
   const [saveName, setSaveName] = useState('');
+  /* ★ 2026-12-08：确认框 / 改名行接安卓返回键（以前按返回直接关掉整个面板，确认框还留在屏幕上）。
+     确认框是整屏层 → 同时屏蔽首页；改名行在面板内 → 只接返回键。 */
+  useOverlay(dlg !== null, () => { setDlg(null); setUpDst(null); });
+  useOverlay(renamingSlot !== null, () => setRenamingSlot(null), { block: false });
   const holdTimer = useRef<number | null>(null);
   const heldRef = useRef(false);
 
@@ -240,33 +246,36 @@ export default function LocalBankPage({
   /* ── 操作 ── */
   /** 「保存本地」→ 先弹提示框（告知位置 + 重命名方式），确认后才落盘 */
   const openSave = () => {
-    setSaveName(curItem?.name || `音色 ${cur}`);
+    setSaveName(curItem?.name || L(`音色 ${cur}`, `Tone ${cur}`));
     setDlg('save');
   };
 
   const doSave = () => {
     const tone = getCurrentTone();
-    if (!tone) { flash('读取当前音色失败', false); return; }
-    const name = saveName.trim() || curItem?.name || `音色 ${cur}`;
-    saveBankSlot(cur, name, tone);
+    if (!tone) { flash(L('读取当前音色失败', 'Could not read the current tone'), false); return; }
+    const name = saveName.trim() || curItem?.name || L(`音色 ${cur}`, `Tone ${cur}`);
+    if (!saveBankSlot(cur, name, tone)) {
+      flash(L('保存失败，请检查手机存储空间', 'Save failed. Check available storage.'), false);
+      return;
+    }
     /* ★★ v3.70：保存时把所有「前后切换要改哪些参数 + 要不要静音」算好并存起来
        （用户要求：保存后切换不做任何判定）。重建 48 条边是毫秒级，放这里最合适。 */
     rebuildPacks();
     reload();
     setDlg(null);
-    flash(`已保存到 ${slotLabel(cur)}`);
+    flash(L(`已保存到第 ${slotLabel(cur)} 格`, `Saved to slot ${slotLabel(cur)}`));
   };
 
   /** 「上传硬件」→ 直接选 B/C/D 目标（只有整组上传；不合格时框内直接说明原因） */
   const openUpload = () => {
-    if (!onUploadToPreset) { flash('上传通道未就绪', false); return; }
+    if (!onUploadToPreset) { flash(L('上传通道未就绪', 'Upload is not ready'), false); return; }
     setUpDst(null);
     setDlg('upload');
   };
 
   const doUpload = () => {
     if (!upDst) return;
-    if (!onUploadToPreset) { setDlg(null); flash('上传通道未就绪', false); return; }
+    if (!onUploadToPreset) { setDlg(null); flash(L('上传通道未就绪', 'Upload is not ready'), false); return; }
     /* ★ 2026-11-03：上传前最后一道闸 —— 空槽 / 缺型号 / 型号不一致一律不发一帧 */
     if (!upCheck.ok) { flash(upReason, false); return; }
     const dst = upDst;
@@ -283,21 +292,17 @@ export default function LocalBankPage({
     }
   };
 
-  /** ★ 2026-11-17 v4.24：恢复出厂音色 —— 弹确认框（覆盖 16 档不可逆）。
-      与旧的「四组上传」不同：恢复出厂下发冻结的出厂默认，**不依赖当前库是否合格**，
-      所以这里不再做 allOk 预检。 */
-  const openUploadAll = () => {
-    if (!onRestoreFactory) { flash('恢复通道未就绪', false); return; }
-    setDlg('uploadAll');
+  const openRestore = () => {
+    if (!onRestoreFactory) { flash(L('恢复通道未就绪', 'Restore is not ready'), false); return; }
+    // 每次打开都先选范围较小的第 1 组，防止沿用上次的全部覆盖选择。
+    setRestoreScope('di');
+    setDlg('restore');
   };
 
-  const doUploadAll = () => {
-    if (!onRestoreFactory) { setDlg(null); flash('恢复通道未就绪', false); return; }
+  const confirmRestore = () => {
     setDlg(null);
-    const r = onRestoreFactory() as unknown;
-    if (r && typeof (r as Promise<unknown>).then === 'function') {
-      void (r as Promise<boolean | void>);
-    }
+    if (!onRestoreFactory) { flash(L('恢复通道未就绪', 'Restore is not ready'), false); return; }
+    void onRestoreFactory(restoreScope);
   };
 
   /* ★★ v3.68：清空确认改为**自绘弹框**（原先 window.confirm 是系统原生框，
@@ -324,7 +329,7 @@ export default function LocalBankPage({
     reload();
     setClearOpen(false);
     if (before?.data) setUndoClear({ item: before });
-    flash(`${slotLabel(cur)} 已清空`);
+    flash(L(`第 ${slotLabel(cur)} 格已清空`, `Slot ${slotLabel(cur)} cleared`));
   };
 
   const doUndoClear = () => {
@@ -335,9 +340,9 @@ export default function LocalBankPage({
     if (restoreLocalBankItem(u.item)) {
       rebuildPacks();
       reload();
-      notifyOk(`${slotLabel(u.item.slot)} 已恢复`, 2000);
+      notifyOk(L(`第 ${slotLabel(u.item.slot)} 格已恢复`, `Slot ${slotLabel(u.item.slot)} restored`), 2000);
     } else {
-      notifyErr('无法恢复：该槽已被占用', 2600);
+      notifyErr(L('无法恢复：该格已被占用', 'Cannot restore: the slot is in use'), 2600);
     }
   };
 
@@ -346,7 +351,7 @@ export default function LocalBankPage({
     renameBankSlot(renamingSlot, renameText);
     setRenamingSlot(null);
     reload();
-    flash('已重命名');
+    flash(L('已重命名', 'Renamed'));
   };
 
   /* ★ 2026-11-04（用户拍板）：导出预设（三格式 / JSON 备份）与 JSON 导入整条链路已移除，
@@ -354,8 +359,10 @@ export default function LocalBankPage({
 
   /* ── 长按 0.5s 重命名 ── */
   const startHold = (s: number, hasTone: boolean) => {
-    if (!hasTone) return;
+    /* 2026-12-08：每次按下都先清掉「长按已触发」标记 —— 以前长按后如果没有随之而来的 click
+       （手指滑走再松开），标记一直留着，下一次正常点击会被白白吞掉。 */
     heldRef.current = false;
+    if (!hasTone) return;
     if (holdTimer.current) window.clearTimeout(holdTimer.current);
     holdTimer.current = window.setTimeout(() => {
       heldRef.current = true;
@@ -373,7 +380,7 @@ export default function LocalBankPage({
     /* ★★ v3.81（P2-10）：点当前格静默返回（原来会弹「只能组内前后切换…」） */
     if (s === cur) return;
     const it = slots.find((x) => x.slot === s);
-    if (!it?.data) { flash(`${slotLabel(s)} 是空格`, false); return; }
+    if (!it?.data) { flash(L(`第 ${slotLabel(s)} 格是空的`, `Slot ${slotLabel(s)} is empty`), false); return; }
     /* ★★ v3.75（H7）：**先下发、成功后才落定高亮**。
        旧实现先 setCur + setLocalBankApplied 再调 onApply，而 applyLoadedTone 在
        「未连接 / 正在写（isBusy，切档后 1.7s 窗口内是常态）」时静默 return
@@ -382,7 +389,7 @@ export default function LocalBankPage({
        `onApply` 现在返回 boolean；undefined（老调用方）按成功处理，保持兼容。 */
     const ok = await onApply({ ...it.data, slot: it.slot });
     if (ok === false) {
-      flash('下发失败，未切换（请检查连接后重试）', false);
+      flash(L('下发失败，未切换（请检查连接后重试）', 'Send failed, not switched (check the connection and retry)'), false);
       return;
     }
     setCur(s);
@@ -398,23 +405,36 @@ export default function LocalBankPage({
 
       {/* 长按重命名：顶部临时输入行（不挤占格子） */}
       {renamingSlot !== null && (
-        <div style={{ padding: '6px 10px', display: 'flex', gap: 6, alignItems: 'center', borderBottom: `1px solid ${LINE}` }}>
+        /* ★ 2026-12-08：改名行改为**盖在标题栏上**（绝对定位），不再插进文档流。
+           以前它一出现，下面的格子整体下移约 22px —— 长按抬手时的 click 落到了「上一组」上，
+           翻了组，接着点原位置加载的就是另一组的音色。顺带补上取消键、自动聚焦和英文。 */
+        <div style={{
+          position: 'absolute', top: 0, left: 0, right: 0, zIndex: 5, minHeight: 44, boxSizing: 'border-box',
+          padding: '6px 10px', display: 'flex', gap: 6, alignItems: 'center',
+          background: '#242933', borderBottom: `1px solid ${LINE}`,
+        }}>
           <span style={{ fontSize: 11, fontWeight: 800, color: GOLD, fontFamily: '"Barlow-Regular_2",sans-serif' }}>
             {slotLabel(renamingSlot)}
           </span>
           <input value={renameText}
+            autoFocus
+            aria-label={L('音色名称', 'Tone name')}
             onChange={(e) => setRenameText(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') commitRename(); if (e.key === 'Escape') setRenamingSlot(null); }}
             maxLength={16}
             style={{
-              flex: 1, height: 32, padding: '0 8px', borderRadius: 8,
+              flex: 1, minWidth: 0, height: 32, padding: '0 8px', borderRadius: 8,
               background: 'rgba(255,255,255,0.06)', border: `1px solid ${GOLD}`,
               color: '#F2F4F8', fontSize: 16, outline: 'none', boxSizing: 'border-box',
             }} />
+          <button onClick={() => setRenamingSlot(null)} style={{
+            height: 36, padding: '0 10px', borderRadius: 8, cursor: 'pointer', flexShrink: 0,
+            background: 'rgba(255,255,255,0.04)', border: `1px solid ${LINE}`, color: '#c2c9d6', fontSize: 11, fontWeight: 800,
+          }}>{L('取消', 'CANCEL')}</button>
           <button onClick={commitRename} style={{
-            height: 32, padding: '0 12px', borderRadius: 8, border: 'none', cursor: 'pointer',
+            height: 36, padding: '0 12px', borderRadius: 8, border: 'none', cursor: 'pointer', flexShrink: 0,
             background: 'rgba(240,180,41,0.18)', color: GOLD, fontSize: 11, fontWeight: 800,
-          }}>确定</button>
+          }}>{L('确定', 'OK')}</button>
         </div>
       )}
 
@@ -525,9 +545,7 @@ export default function LocalBankPage({
 
       {/* 底部固定操作位：「保存本地 / 整组上传」+ ★ 2026-11-17「恢复出厂音色」 */}
       <ModalFooter style={{ padding: '10px 12px 12px', borderTop: `1px solid ${LINE}` }}>
-        {/* ★ 2026-11-17 v4.24：恢复出厂音色 —— 把硬件 1a–4d 恢复到冻结的出厂 16 档。
-            下发的是出厂默认，与当前库内容/合格与否无关，故按钮恒可用、不显示 allOk 提示。 */}
-        <button onClick={openUploadAll} style={{
+        <button onClick={openRestore} style={{
           width: '100%', height: 44, borderRadius: 10, marginBottom: 8,
           cursor: 'pointer',
           background: 'rgba(240,80,80,0.10)',
@@ -535,7 +553,7 @@ export default function LocalBankPage({
           color: '#E08A8A',
           fontSize: 12, fontWeight: 800, letterSpacing: '0.04em',
           fontFamily: '"Barlow-Regular_2",sans-serif',
-        }}>{lang === 'en' ? 'RESTORE FACTORY TONES' : '恢复出厂音色（覆盖 1a–4d）'}</button>
+        }}>{lang === 'en' ? 'RESTORE FACTORY TONES' : '恢复出厂音色'}</button>
         {/* ★ 2026-12-08：只读核对 —— 把硬件 16 格频道表读回来和 App 比，不写任何东西。
             断电重启后再点一次，可以确认上传是否真的存进了硬件。 */}
         {onVerifyTables && (
@@ -634,20 +652,22 @@ export default function LocalBankPage({
       {/* ══ ★★ v3.62（2026-10-24 用户拍板）：保存 / 上传的确认提示框 ══
           保存 → 说明保存位置（哪一组的哪一格）+ 重命名方式（长按 0.5s）
           上传 → 说明这是「当前频道参数」以 EB 参数发硬件，并整组 4 格同步 */}
-      {dlg && (
+      {dlg && createPortal(
         /* ★ 2026-11-05（统一整改）：上传/保存确认框改为 fixed + 遮罩可滚动。
            旧实现 absolute + 父卡片 overflow:hidden + 无 maxHeight —— 小屏上
-           "上传到 X 组"按钮会被裁到屏幕外且滚不到。 */
-        <div style={{
-          position: 'fixed', inset: 0, zIndex: 90,
+           "上传到 X 组"按钮会被裁到屏幕外且滚不到。
+           ★ 2026-12-08：portal 到 body。面板宿主带进场动画（transform），fixed 实际被困在宿主里：
+           遮罩盖不到顶栏 / 底栏，确认框开着还能点底栏切走面板。安全区改用 --sa-*（与全局同源）。 */
+        <div role="dialog" aria-modal="true" style={{
+          position: 'fixed', inset: 0, zIndex: 400,
           background: 'rgba(4,6,9,0.74)',
           overflowY: 'auto', WebkitOverflowScrolling: 'touch',
         }}>
           <div style={{
             minHeight: '100%', boxSizing: 'border-box',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
-            paddingTop: 'max(16px, env(safe-area-inset-top))',
-            paddingBottom: 'max(16px, env(safe-area-inset-bottom))',
+            paddingTop: 'calc(16px + var(--sa-top, 0px))',
+            paddingBottom: 'calc(16px + var(--sa-bottom, 0px))',
             paddingLeft: 16, paddingRight: 16,
           }}>
           <div style={{
@@ -663,8 +683,8 @@ export default function LocalBankPage({
               }}>
                 {dlg === 'save'
                   ? (lang === 'en' ? `Save to ${LOCAL_BANK_EN.toLowerCase()}` : `保存到${LOCAL_BANK_ZH}`)
-                  : dlg === 'uploadAll'
-                    ? (lang === 'en' ? 'Overwrite all 16 channels' : '覆盖硬件全部 16 档')
+                  : dlg === 'restore'
+                    ? L('选择恢复范围', 'Restore factory tones')
                     : (lang === 'en' ? 'Upload to hardware' : '上传到硬件')}
               </span>
             </div>
@@ -686,8 +706,8 @@ export default function LocalBankPage({
                 }}>
                   {dlg === 'save'
                     ? (lang === 'en' ? `LOCAL ${cur}` : `本地第 ${cur} 格`)
-                    : dlg === 'uploadAll'
-                      ? '1a–4d（16 档）'
+                    : dlg === 'restore'
+                      ? (restoreScope === 'di' ? L('1a–1d（4 档）', '1a–1d (4 channels)') : L('1a–4d（16 档）', '1a–4d (16 channels)'))
                       : (upDst
                         ? `${hwLabel(upDst)}–${hwLabel(upDst + 3)}`
                         : (lang === 'en' ? 'not selected' : '未选择'))}
@@ -726,14 +746,25 @@ export default function LocalBankPage({
                     {lang === 'en' ? 'Saved on this phone only · hardware is not touched.' : `只写入${LOCAL_BANK_ZH}，不动硬件。`}
                   </div>
                 </>
-              ) : dlg === 'uploadAll' ? (
+              ) : dlg === 'restore' ? (
                 <>
-                  {/* ★ 2026-11-17 v4.24：恢复出厂音色确认（不再显示当前库合格状态） */}
-                  <div style={{
-                    marginTop: 10, fontSize: 10.5, fontWeight: 700, color: '#7C8494',
-                    letterSpacing: '0.08em', fontFamily: '"Barlow-Regular_2",sans-serif',
-                  }}>
-                    {lang === 'en' ? 'FACTORY TONES · 16 CHANNELS' : '出厂音色 · 16 档（1a–4d）'}
+                  <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
+                    {(['di', 'all'] as const).map((scope) => {
+                      const selected = scope === restoreScope;
+                      return (
+                        <button key={scope} aria-pressed={selected} onClick={() => setRestoreScope(scope)}
+                          style={{
+                            flex: 1, minHeight: 40, borderRadius: 9, cursor: 'pointer', fontSize: 12, fontWeight: 800,
+                            border: `1px solid ${selected ? GOLD : LINE}`, color: selected ? GOLD : '#c2c9d6',
+                            background: selected ? 'rgba(240,180,41,0.12)' : 'rgba(255,255,255,0.04)',
+                          }}>
+                          {scope === 'di' ? L('仅第 1 组 DI', 'DI group 1 only') : L('全部 16 档', 'All 16 channels')}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div style={{ marginTop: 10, fontSize: 12, color: '#dce1eb' }}>
+                    {L('直通', 'Direct')} 1a–1d · PGA +3 / +6 / +9 / +12 dB
                   </div>
                   <div style={{
                     marginTop: 8, padding: '8px 10px', borderRadius: 9,
@@ -741,9 +772,11 @@ export default function LocalBankPage({
                     fontSize: 11, lineHeight: 1.6, color: '#F0A0A0',
                     fontFamily: '"Barlow-Regular_2",sans-serif',
                   }}>
-                    {lang === 'en'
-                      ? 'Restores hardware channels 1a–4d to the 16 factory tones (the original BFX1 default set). Your current library edits will NOT be used. This cannot be undone.'
-                      : '将把硬件 1a–4d 全部 16 档恢复为出厂音色（BFX1 原始默认套装）。不会使用你当前编辑的我的音色库内容。此操作覆盖后无法撤销。'}
+                    {restoreScope === 'di'
+                      ? L('仅覆盖设备 1a–1d。保留第 2–4 组和手机音色库。覆盖后无法撤销。',
+                          'Overwrites 1a–1d only. Groups 2–4 and your phone library stay unchanged. This cannot be undone.')
+                      : L('覆盖设备全部 16 档，包括第 2–4 组。保留手机音色库。覆盖后无法撤销。',
+                          'Overwrites all 16 channels, including groups 2–4. Your phone library stays unchanged. This cannot be undone.')}
                   </div>
                 </>
               ) : (
@@ -869,7 +902,7 @@ export default function LocalBankPage({
                 disabled={(dlg === 'upload' && (!upDst || !upCheck.ok))}
                 onClick={() => {
                   if (dlg === 'save') { doSave(); return; }
-                  if (dlg === 'uploadAll') { doUploadAll(); return; }
+                  if (dlg === 'restore') { confirmRestore(); return; }
                   doUpload();
                 }}
                 style={{
@@ -883,8 +916,8 @@ export default function LocalBankPage({
                 }}>
                 {dlg === 'save'
                   ? (lang === 'en' ? 'SAVE' : '保存')
-                  : dlg === 'uploadAll'
-                    ? (lang === 'en' ? 'RESTORE FACTORY' : '确认恢复出厂')
+                  : dlg === 'restore'
+                    ? (restoreScope === 'di' ? L('确认恢复第 1 组', 'RESTORE GROUP 1') : L('确认恢复 16 档', 'RESTORE ALL 16'))
                     : (upDst
                       ? (lang === 'en' ? `UPLOAD TO GROUP ${(upDst - 1) / 4 + 1}` : `上传到 ${(upDst - 1) / 4 + 1} 组`)
                       : (lang === 'en' ? 'UPLOAD' : '上传'))}
@@ -892,7 +925,8 @@ export default function LocalBankPage({
             </div>
           </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </ModalCard>
   );

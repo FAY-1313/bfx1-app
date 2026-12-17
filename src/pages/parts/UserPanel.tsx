@@ -9,6 +9,7 @@ import { renameUser, validateName, NAME_MAX } from '../../services/authLogin';
 import type { Account } from '../../services/account';
 import { PanelHeader } from '../../ui/PanelHeader';
 import { IS_WEB_PREVIEW } from '../indexShared';
+import { useOverlay } from '../../hooks/useOverlay';
 
 /* ★ 2026-11-24：从 Index.tsx 原样搬出（纯搬家，逻辑未改） */
 
@@ -16,7 +17,7 @@ import { IS_WEB_PREVIEW } from '../indexShared';
    社区锁屏与账号页共用一份，避免两处各写一遍再分叉（v3.65 就是这么分叉的）。 */
 
 function UserPanel({ visible, onClose, onOpenManualFullScreen, onOpenTutorial, onOpenHwGuide, backRef, onAccountChange }: { visible: boolean; onClose: () => void; onOpenManualFullScreen?: (m: { name: string; file: string }) => void; onOpenTutorial?: () => void; onOpenHwGuide?: () => void; backRef?: { current: (() => void) | null }; onAccountChange?: () => void }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   /* ★ v3.67（2026-10-24 用户拍板）
      · 登录**一步完成** —— 未登录时这一页本身就是登录表单（与社区锁屏共用 LoginForm），
        不再「锁屏 → 跳到本页 → 再填一次」
@@ -38,6 +39,10 @@ function UserPanel({ visible, onClose, onOpenManualFullScreen, onOpenTutorial, o
     backRef.current = editing ? () => setEditing(false) : null;
     return () => { backRef.current = null; };
   }, [backRef, editing]);
+
+  /* ★ 2026-12-08（D-04 附带）：「产品说明书列表」子页接安卓返回键 —— 按返回回资料页，而不是直接关面板。
+     只接返回键（block:false）：面板本身已由主壳屏蔽首页。上面 backRef 的改名编辑态逻辑保持不动。 */
+  useOverlay(visible && showManuals, () => setShowManuals(false), { block: false });
 
   const nameErrorText = (e?: string) => {
     if (e === 'empty') return t('user.nameEmpty');
@@ -132,6 +137,7 @@ function UserPanel({ visible, onClose, onOpenManualFullScreen, onOpenTutorial, o
         title={t('panel.userProfile')}
         onSuccess={(a) => { setAcc(a); onAccountChange?.(); notifyOk(t('user.loginOk', { name: a.name })); }}
         onClose={onClose}
+        lang={lang}
       />
     );
   }

@@ -9,7 +9,7 @@
 import React from 'react';
 import { C, Avatar, Badge, CountChip, IconBack, IconPlay, IconHeart } from './parts';
 import type { CommunityTone } from '../../services/toneCommunity';
-import { guessStyle } from '../../data/toneStyles';
+import { guessStyle, TONE_STYLE_EN } from '../../data/toneStyles';
 
 /** 从寄存器快照里猜箱头型号名（subModels 的第一个非空值），失败回退声部 */
 function ampName(tone: CommunityTone): string {
@@ -50,15 +50,19 @@ export default function ToneDetailPage({
 }) {
   const zh = lang !== 'en';
   const style = tone.style || guessStyle(tone.tags, tone.category);
+  /* ★ 2026-12-08（D-16）：英文界面下风格名走 TONE_STYLE_EN（云端存的是中文枚举） */
+  const styleLabel = zh ? style : (TONE_STYLE_EN[style] || style);
   const official = tone.official === true;
   const cover = coverUrl || tone.coverUrl;
   const trial = tone.trialCount ?? tone.downloads ?? 0;
 
   return (
-    <div style={{ position: 'absolute', inset: 0, background: C.bg, display: 'flex', flexDirection: 'column', zIndex: 6 }}>
+    /* ★ 2026-12-08（D-05）：zIndex 6 → 7。TA 的主页也是 6 且在 DOM 里排在后面 ——
+       从 TA 主页点音色卡时，详情被主页自己盖住，看起来「点了没反应」。 */
+    <div style={{ position: 'absolute', inset: 0, background: C.bg, display: 'flex', flexDirection: 'column', zIndex: 7 }}>
       {/* 顶栏 */}
       <div style={{ height: 52, display: 'flex', alignItems: 'center', gap: 4, padding: '0 8px', flexShrink: 0 }}>
-        <button onClick={onBack} style={{ width: 42, height: 42, borderRadius: 12, border: 'none', background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <button onClick={onBack} aria-label={zh ? '返回' : 'Back'} style={{ width: 42, height: 42, borderRadius: 12, border: 'none', background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <IconBack />
         </button>
         <span style={{ fontSize: 12.5, fontWeight: 700, color: C.text2, fontFamily: C.font }}>{zh ? '音色详情' : 'Tone details'}</span>
@@ -88,13 +92,17 @@ export default function ToneDetailPage({
           )}
           <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(180deg, transparent 45%, rgba(11,13,17,0.86))' }} />
           <div style={{ position: 'absolute', left: 14, right: 14, bottom: 12 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 5 }}>
-              <span style={{ fontSize: 18, fontWeight: 800, color: '#fff', fontFamily: C.font, letterSpacing: '0.01em' }}>{tone.name}</span>
+            {/* ★ 2026-12-08（D-13）：长名称省略 —— 名称可收缩（minWidth:0 + ellipsis），官方徽章不被挤出封面 */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, marginBottom: 5, minWidth: 0 }}>
+              <span style={{
+                fontSize: 18, fontWeight: 800, color: '#fff', fontFamily: C.font, letterSpacing: '0.01em',
+                minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+              }}>{tone.name}</span>
               {official && <Badge text={officialName} />}
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
               {style && (
-                <span style={{ padding: '2px 8px', borderRadius: 6, background: C.brand, color: '#3b281c', fontSize: 11, fontWeight: 800, fontFamily: C.font }}>{style}</span>
+                <span style={{ padding: '2px 8px', borderRadius: 6, background: C.brand, color: '#3b281c', fontSize: 11, fontWeight: 800, fontFamily: C.font }}>{styleLabel}</span>
               )}
               <span style={{ fontSize: 11, color: 'rgba(255,255,255,0.7)', fontFamily: C.font }}>{ampName(tone)}</span>
             </div>
@@ -132,7 +140,7 @@ export default function ToneDetailPage({
           <div style={{ fontSize: 11, fontWeight: 800, color: C.text3, fontFamily: C.font, letterSpacing: '0.1em', marginBottom: 9 }}>{zh ? '风格与标签' : 'Style & tags'}</div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             {style
-              ? <span style={{ height: 24, padding: '0 10px', borderRadius: 7, background: C.brand, color: '#3b281c', fontSize: 11, fontWeight: 800, fontFamily: C.font, display: 'inline-flex', alignItems: 'center' }}>{style}</span>
+              ? <span style={{ height: 24, padding: '0 10px', borderRadius: 7, background: C.brand, color: '#3b281c', fontSize: 11, fontWeight: 800, fontFamily: C.font, display: 'inline-flex', alignItems: 'center' }}>{styleLabel}</span>
               : <span style={{ fontSize: 11, color: C.text3, fontFamily: C.font }}>{zh ? '未标注风格' : 'No style set'}</span>}
             {(tone.tags || []).map((tg) => (
               <span key={tg} style={{
@@ -147,7 +155,8 @@ export default function ToneDetailPage({
         {tone.description ? (
           <div style={{ margin: '14px 14px 0', padding: 12, borderRadius: 13, background: C.surface, border: `1px solid ${C.line}` }}>
             <div style={{ fontSize: 11, fontWeight: 800, color: C.text3, fontFamily: C.font, letterSpacing: '0.1em', marginBottom: 8 }}>{zh ? '作者描述' : 'Description'}</div>
-            <div style={{ fontSize: 11.5, color: C.text2, fontFamily: C.font, lineHeight: 1.85 }}>{tone.description}</div>
+            {/* ★ 2026-12-08（D-13）：不含空格的长串也要能断行，否则把卡片撑出横向滚动 */}
+            <div style={{ fontSize: 11.5, color: C.text2, fontFamily: C.font, lineHeight: 1.85, wordBreak: 'break-word', overflowWrap: 'anywhere' }}>{tone.description}</div>
           </div>
         ) : null}
 

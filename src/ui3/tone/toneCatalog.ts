@@ -233,7 +233,9 @@ function fxDefs(family: ToneFamily, title: string, label: string): ResolvedDef[]
       return [{ regAddr: 226, min: 0, max: 80 }];
     }
     if (label === 'MIX') return [{ regAddr: 229, min: 0, max: 100 }];
-    if (label === 'PRE' || label === 'PRE-DELAY' || label === 'SPREAD') {
+    /* ★ 2026-12-08：补上 'PRE-DLY' —— 首页混响卡的旋钮就叫这个（REVERB_FIXED_KNOBS），
+       以前对不上 → 这个旋钮既不写硬件、也不跟随预设 / 载入的音色。 */
+    if (label === 'PRE' || label === 'PRE-DLY' || label === 'PRE-DELAY' || label === 'SPREAD') {
       return [{ regAddr: 225, min: 0, max: 200 }];
     }
     if (label === 'HPF') return [{ regAddr: 227, min: 0, max: 205 }];

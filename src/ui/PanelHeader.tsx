@@ -49,7 +49,7 @@ export function PanelHeader({
       <div style={{ flex: 1 }} />
       {right}
       {onClose && (
-        <button onClick={onClose} aria-label="close" style={{
+        <button onClick={onClose} aria-label="关闭 / Close" style={{
           width: 30, height: 30, borderRadius: theme.radius.control,
           display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
           background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(236,236,236,0.25)',

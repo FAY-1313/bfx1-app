@@ -35,6 +35,7 @@ import type { UserBrief } from '../../services/social';
 import { loadLocalBank } from '../../services/localPresets';
 import { LOCAL_BANK_ZH, LOCAL_BANK_EN } from '../../config/bankLabels';
 import type { LocalPreset } from '../../services/localPresets';
+import { useOverlay } from '../../hooks/useOverlay';
 
 type Tab = 'rec' | 'feed' | 'fav';
 /**
@@ -47,6 +48,9 @@ type FeedSeg = 'following' | 'followers' | 'friends';
 /** 跨挂载保留的页签（模块级，仅本次会话有效） */
 let lastTab: Tab = 'rec';
 
+/* ★ 2026-12-08（D-18）：格子叫法跟「我的音色库」一致 —— 一律 1–16，每 4 格一段写成「1–4」
+   （见 ui2/LocalBankPage.tsx 的 slotLabel / bankName）。这里的 label 只当 React key，不再显示成 A1 / B5 / A 组；
+   组色只用来区分「每 4 格」。 */
 const SLOT_GROUPS = [
   { label: 'A', color: '#ECECEC', slots: [1, 2, 3, 4] },
   { label: 'B', color: '#3DDC84', slots: [5, 6, 7, 8] },
@@ -118,6 +122,18 @@ export default function CommunityPanel({
   const [storePick, setStorePick] = useState<CommunityTone | null>(null);
   const [storeSlot, setStoreSlot] = useState(0);
   const [storeName, setStoreName] = useState('');
+  /* ★ 2026-12-08（D-07 · 用户拍板「存入我的音色库要加确认」）：
+     选中的格子里已有音色时，点「存入」先在弹层内原地切到确认态，确认后才真正写入。 */
+  const [storeConfirm, setStoreConfirm] = useState(false);
+  /* 每次打开存入弹层读一次 16 格现状（loadLocalBank 只返回有内容的格），用来标占用、列出会被覆盖的名称 */
+  const bankBySlot = useMemo(() => {
+    const m = new Map<number, string>();
+    if (!storePick) return m;
+    for (const it of loadLocalBank()) {
+      m.set(it.slot, (lang === 'en' ? (it.nameEn || it.name) : it.name) || '');
+    }
+    return m;
+  }, [storePick, lang]);
   /* ★ 2026-11-04：整组音色包（4 格）→ 选一个目标组整组写入我的音色库 */
   const packTones = storePick && getToneKind(storePick) === 'group'
     && Array.isArray(storePick.tones) && storePick.tones.length >= 4
@@ -415,6 +431,21 @@ export default function CommunityPanel({
     }
   };
 
+  /* ══ ★ 2026-12-08（D-04）：社区二级页接安卓返回键，逐层退 ══
+     每一层在它「打开」时登记，后打开的后登记，返回键按后进先出关：
+       删除确认 → 存入弹层（确认态先回选择态）→ 上传弹层（第 2 步先回第 1 步，在 UploadSheet 内部登记）
+       → 音色详情 → TA 的主页 → 最后才轮到主壳关面板。
+     · 只接返回键（block:false）：社区面板本身已由主壳屏蔽首页。
+     · 两道门（未连设备 / 未登录）挡着的时候这些层都没渲染，不能登记，否则返回键会被看不见的层吃掉。
+     · hooks 必须在下面几个提前 return 之前调用。 */
+  const inMain = visible && !!connectedDeviceId && logged;
+  const closeStore = () => { setStorePick(null); setStoreConfirm(false); };
+  useOverlay(inMain && !!userPage, () => setUserPage(null), { block: false });
+  useOverlay(inMain && !!detail, () => setDetail(null), { block: false });
+  useOverlay(inMain && !!storePick, closeStore, { block: false });
+  useOverlay(inMain && !!storePick && storeConfirm, () => setStoreConfirm(false), { block: false });
+  useOverlay(inMain && !!delConfirm, () => setDelConfirm(null), { block: false });
+
   /** ★★ v3.76（E5）：这条作品是不是我自己发的（决定详情页要不要给删除入口） */
   const isMine = (t: CommunityTone) => {
     if (t.official === true || !t.uid) return false;
@@ -457,7 +488,7 @@ export default function CommunityPanel({
   if (!connectedDeviceId) {
     return (
       <div style={shell}>
-        <ConnectGate onConnect={onConnect} onClose={onClose} />
+        <ConnectGate onConnect={onConnect} onClose={onClose} lang={lang} />
       </div>
     );
   }
@@ -480,11 +511,11 @@ export default function CommunityPanel({
     <div style={shell}>
       {/* 顶栏 */}
       <div style={{ height: 52, display: 'flex', alignItems: 'center', gap: 4, padding: '0 8px', flexShrink: 0 }}>
-        <button onClick={onClose} style={{ width: 42, height: 42, borderRadius: 12, border: 'none', background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <button onClick={onClose} aria-label={zh ? '返回' : 'Back'} style={{ width: 42, height: 42, borderRadius: 12, border: 'none', background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <IconBack />
         </button>
         <span style={{ flex: 1, fontSize: 15, fontWeight: 800, color: C.text, fontFamily: C.font }}>{zh ? '音色社区' : 'TONE COMMUNITY'}</span>
-        <button onClick={() => setUploadOpen(true)} title={zh ? '上传音色' : 'Upload'} style={{
+        <button onClick={() => setUploadOpen(true)} title={zh ? '上传音色' : 'Upload'} aria-label={zh ? '上传音色' : 'Upload tone'} style={{
           width: 38, height: 38, borderRadius: 11, cursor: 'pointer',
           background: C.brandSoft, border: `1px solid ${C.brandLine}`, color: C.brand,
           display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 0,
@@ -577,6 +608,7 @@ export default function CommunityPanel({
               authorName={authorNameOf(tn)}
               onOpen={() => setDetail(tn)}
               onTrial={() => doTrial(tn)}
+              lang={lang}
             />
           ))}
           {/* ★★ v3.77（E7）：游标分页 —— 只有云端还有更早就给按钮
@@ -713,6 +745,7 @@ export default function CommunityPanel({
               authorName={authorNameOf(tn)}
               onOpen={() => setDetail(tn)}
               onTrial={() => doTrial(tn)}
+              lang={lang}
             />
           ))}
 
@@ -732,6 +765,7 @@ export default function CommunityPanel({
                     authorName={authorNameOf(tn)}
                     onOpen={() => setDetail(tn)}
                     onTrial={() => doTrial(tn)}
+                    lang={lang}
                   />
                   <button
                     onClick={(e) => { e.stopPropagation(); askDelete(tn); }}
@@ -763,7 +797,7 @@ export default function CommunityPanel({
           onBack={() => setDetail(null)}
           onTrial={() => doTrial(detail)}
           onToggleFav={() => toggleFav(detail)}
-          onStore={() => { setStorePick(detail); setStoreSlot(0); setStoreName(detail.name); }}
+          onStore={() => { setStorePick(detail); setStoreSlot(0); setStoreName(detail.name); setStoreConfirm(false); }}
           onOpenUser={() => { const u = detail.uid || ''; setDetail(null); openUser(u, authorNameOf(detail)); }}
           onFollow={() => detail.uid && toggleFollow(detail.uid)}
           /* ★★ v3.76（E5）：只有作者本人看自己的作品才给删除入口 */
@@ -805,87 +839,173 @@ export default function CommunityPanel({
         onUploaded={() => { loadAll(); flash(zh ? '发布成功' : 'Published'); }}
       />
 
-      {/* 存入本地库：选 16 格之一 */}
-      {storePick && (
-        <div style={{ position: 'absolute', inset: 0, zIndex: 82, background: 'rgba(4,5,7,0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 18 }}>
-          <div style={{ width: '100%', maxWidth: 330, background: C.surface, borderRadius: 16, border: `1px solid ${C.line2}`, padding: 16 }}>
-            <div style={{ fontSize: 13, fontWeight: 800, color: C.text, fontFamily: C.font, textAlign: 'center', marginBottom: 4 }}>
-              {packTones
-                ? (zh ? `整组存入${LOCAL_BANK_ZH}（4 格）` : `Save group to ${LOCAL_BANK_EN.toLowerCase()} (4 slots)`)
-                : (zh ? `存入${LOCAL_BANK_ZH}` : `Save to ${LOCAL_BANK_EN.toLowerCase()}`)}
-            </div>
-            <div style={{ fontSize: 11, color: C.text3, fontFamily: C.font, textAlign: 'center', marginBottom: 12 }}>
-              {packTones
-                ? (zh ? '选一个目标组，4 格一起写；仍只写本机' : 'Pick a target bank, all 4 written locally')
-                : (zh ? `只写${LOCAL_BANK_ZH}，不上传硬件` : 'Local only, hardware untouched')}
-            </div>
-            {packTones ? (
-              <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
-                {SLOT_GROUPS.map((g) => {
-                  const start = g.slots[0];
-                  const on = storeSlot === start;
-                  return (
-                    <button key={g.label} onClick={() => setStoreSlot(start)} style={{
-                      flex: 1, height: 44, borderRadius: 9, cursor: 'pointer',
-                      background: on ? `${g.color}22` : 'rgba(255,255,255,0.035)',
-                      border: `1px solid ${on ? g.color : C.line}`,
-                      color: on ? g.color : C.text3, fontSize: 11.5, fontWeight: 800, fontFamily: C.font,
-                    }}>{zh ? `${g.label} 组` : `BANK ${g.label}`}</button>
-                  );
-                })}
-              </div>
-            ) : SLOT_GROUPS.map((g) => (
-              <div key={g.label} style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
-                {g.slots.map((sn) => {
-                  const on = storeSlot === sn;
-                  return (
-                    <button key={sn} onClick={() => setStoreSlot(sn)} style={{
-                      flex: 1, height: 40, borderRadius: 9, cursor: 'pointer',
-                      background: on ? `${g.color}22` : 'rgba(255,255,255,0.035)',
-                      border: `1px solid ${on ? g.color : C.line}`,
-                      color: on ? g.color : C.text3, fontSize: 11, fontWeight: 800, fontFamily: C.font,
-                    }}>{g.label}{sn}</button>
-                  );
-                })}
-              </div>
-            ))}
-            <input value={storeName} onChange={(e) => setStoreName(e.target.value)} maxLength={24} placeholder={zh ? '音色名称' : 'Tone name'} style={{
-              width: '100%', padding: '10px 12px', borderRadius: 10, boxSizing: 'border-box', marginTop: 8,
-              background: 'rgba(255,255,255,0.045)', border: `1px solid ${C.line2}`, color: C.text,
-              fontSize: 16, outline: 'none', fontFamily: C.font,
-            }} />
-            <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-              <button onClick={() => setStorePick(null)} style={{ flex: 1, height: 40, borderRadius: 11, border: `1px solid ${C.line2}`, background: 'transparent', color: C.text2, fontSize: 11.5, fontWeight: 700, cursor: 'pointer', fontFamily: C.font }}>{zh ? '取消' : 'Cancel'}</button>
-              <button
-                disabled={storeSlot < 1 || (!!packTones && !onStoreGroupToBank)}
-                onClick={() => {
-                  if (storeSlot < 1) return;
-                  if (packTones) {
-                    if (!onStoreGroupToBank) return;
-                    const base = storeName.trim() || storePick.name;
-                    onStoreGroupToBank(
-                      packTones.map((t, k) => ({ ...t, name: k === 0 ? base : (t.name || `${base} ${k + 1}`) })),
-                      storeSlot,
-                    );
-                    setStorePick(null);
-                    flash(zh ? `已整组存入 ${['A', 'B', 'C', 'D'][Math.floor((storeSlot - 1) / 4)]} 组` : 'Group saved');
-                    return;
-                  }
-                  onStoreToBank({ ...storePick.data, slot: storeSlot }, storeSlot, storeName.trim() || storePick.name);
-                  setStorePick(null);
-                  flash(zh ? `已存入 ${['A', 'B', 'C', 'D'][Math.floor((storeSlot - 1) / 4)]}${storeSlot}` : 'Saved');
-                }}
-                style={{
-                  flex: 1, height: 40, borderRadius: 11, border: 'none',
-                  cursor: storeSlot >= 1 ? 'pointer' : 'default',
-                  background: storeSlot >= 1 ? C.brand : 'rgba(255,255,255,0.06)',
-                  color: storeSlot >= 1 ? '#3b281c' : C.text3, fontSize: 11.5, fontWeight: 800, fontFamily: C.font,
-                }}
-              >{zh ? '存入' : 'SAVE'}</button>
+      {/* 存入我的音色库：选 16 格之一（整组音色包 = 选 4 格一段）
+          ★ 2026-12-08：
+            · D-07 每格标出占用（现有名称）；选了已占用的格再点「存入」→ 弹层内原地切到确认态，确认后才写入
+            · D-14 遮罩可滚 + 卡片限高可滚：键盘把面板压矮时「取消 / 存入」还能滚到
+            · D-18 格子叫法改 1–16；成功提示只留主壳那一条（见下方 doStore 注释） */}
+      {storePick && (() => {
+        /* 本次会写入的格子：单格 = 选中的那一格；整组 = 从起始格起连续 4 格 */
+        const targets = storeSlot < 1 ? [] : (packTones ? [0, 1, 2, 3].map((k) => storeSlot + k) : [storeSlot]);
+        const occupied = targets.filter((sn) => bankBySlot.has(sn));
+        const canStore = storeSlot >= 1 && (!packTones || !!onStoreGroupToBank);
+        const nameOf = (sn: number) => bankBySlot.get(sn) || (zh ? '未命名' : 'Untitled');
+
+        /* ★ D-18：这里**不再自己弹成功提示**。主壳的 handleCommunityStoreToBank /
+           handleCommunityStoreGroupToBank（Index.tsx）每次都会无条件弹一条，再弹就是连着两条。 */
+        const doStore = () => {
+          if (!canStore) return;
+          if (packTones) {
+            if (!onStoreGroupToBank) return;
+            const base = storeName.trim() || storePick.name;
+            onStoreGroupToBank(
+              packTones.map((t, k) => ({ ...t, name: k === 0 ? base : (t.name || `${base} ${k + 1}`) })),
+              storeSlot,
+            );
+          } else {
+            onStoreToBank({ ...storePick.data, slot: storeSlot }, storeSlot, storeName.trim() || storePick.name);
+          }
+          closeStore();
+        };
+
+        const ghostBtn: React.CSSProperties = {
+          flex: 1, height: 40, borderRadius: 11, border: `1px solid ${C.line2}`, background: 'transparent',
+          color: C.text2, fontSize: 11.5, fontWeight: 700, cursor: 'pointer', fontFamily: C.font,
+        };
+        /* 格子按钮第二行：占用的显示现有名称，空格显示「空」，都用最弱一级文字色，不抢选中态 */
+        const subLine: React.CSSProperties = {
+          fontSize: 10, fontWeight: 600, lineHeight: 1.2, maxWidth: '100%',
+          whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+        };
+
+        return (
+          <div style={{ position: 'absolute', inset: 0, zIndex: 82, background: 'rgba(4,5,7,0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 18, overflowY: 'auto' }}>
+            <div style={{ width: '100%', maxWidth: 330, maxHeight: '100%', overflowY: 'auto', boxSizing: 'border-box', background: C.surface, borderRadius: 16, border: `1px solid ${C.line2}`, padding: 16 }} className="no-scrollbar">
+              {storeConfirm ? (
+                <>
+                  {/* ── 确认态：写明会覆盖哪几格、现有名称 ── */}
+                  <div style={{ fontSize: 13, fontWeight: 800, color: C.text, fontFamily: C.font, textAlign: 'center', marginBottom: 6 }}>
+                    {zh ? '覆盖已有音色？' : 'Overwrite existing tones?'}
+                  </div>
+                  <div style={{ fontSize: 11, color: C.text3, fontFamily: C.font, textAlign: 'center', lineHeight: 1.6, marginBottom: 10 }}>
+                    {packTones
+                      ? (zh
+                        ? `整组会写入${LOCAL_BANK_ZH}第 ${targets[0]}–${targets[3]} 格，其中下面这 ${occupied.length} 格已有音色，会被替换：`
+                        : `The group goes into slots ${targets[0]}–${targets[3]} of ${LOCAL_BANK_EN.toLowerCase()}. ${occupied.length} of them already hold a tone and will be replaced:`)
+                      : (zh
+                        ? `${LOCAL_BANK_ZH}第 ${storeSlot} 格已有音色，存入后会被替换：`
+                        : `Slot ${storeSlot} of ${LOCAL_BANK_EN.toLowerCase()} already holds a tone and will be replaced:`)}
+                  </div>
+                  <div style={{ borderRadius: 10, border: `1px solid ${C.line}`, background: 'rgba(255,255,255,0.035)', padding: '4px 10px', marginBottom: 12 }}>
+                    {occupied.map((sn, i) => (
+                      <div key={sn} style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 30, borderTop: i ? `1px solid ${C.line}` : 'none' }}>
+                        <span style={{ minWidth: 20, fontSize: 11, fontWeight: 800, color: C.text3, fontFamily: C.font, textAlign: 'center', flexShrink: 0 }}>{sn}</span>
+                        <span style={{ flex: 1, minWidth: 0, fontSize: 11.5, fontWeight: 700, color: C.text, fontFamily: C.font, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{nameOf(sn)}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button onClick={() => setStoreConfirm(false)} style={ghostBtn}>{zh ? '返回' : 'Back'}</button>
+                    <button onClick={doStore} style={{
+                      flex: 1, height: 40, borderRadius: 11, border: 'none', cursor: 'pointer',
+                      background: C.brand, color: '#3b281c', fontSize: 11.5, fontWeight: 800, fontFamily: C.font,
+                    }}>{zh ? '覆盖并存入' : 'OVERWRITE'}</button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* ── 选择态 ── */}
+                  <div style={{ fontSize: 13, fontWeight: 800, color: C.text, fontFamily: C.font, textAlign: 'center', marginBottom: 4 }}>
+                    {packTones
+                      ? (zh ? `整组存入${LOCAL_BANK_ZH}（4 格）` : `Save group to ${LOCAL_BANK_EN.toLowerCase()} (4 slots)`)
+                      : (zh ? `存入${LOCAL_BANK_ZH}` : `Save to ${LOCAL_BANK_EN.toLowerCase()}`)}
+                  </div>
+                  <div style={{ fontSize: 11, color: C.text3, fontFamily: C.font, textAlign: 'center', marginBottom: 12 }}>
+                    {packTones
+                      ? (zh ? '选一个目标区间，4 格一起写；仍只写本机' : 'Pick a target range, all 4 written locally')
+                      : (zh ? `只写${LOCAL_BANK_ZH}，不上传硬件` : 'Local only, hardware untouched')}
+                  </div>
+                  {packTones ? (
+                    <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+                      {SLOT_GROUPS.map((g) => {
+                        const start = g.slots[0];
+                        const on = storeSlot === start;
+                        const used = g.slots.filter((sn) => bankBySlot.has(sn)).length;
+                        return (
+                          <button key={g.label} onClick={() => setStoreSlot(start)} style={{
+                            flex: 1, minWidth: 0, height: 48, borderRadius: 9, cursor: 'pointer', padding: '0 4px',
+                            display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3,
+                            background: on ? `${g.color}22` : 'rgba(255,255,255,0.035)',
+                            border: `1px solid ${on ? g.color : C.line}`,
+                            color: on ? g.color : (used ? C.text2 : C.text3), fontSize: 11.5, fontWeight: 800, fontFamily: C.font,
+                          }}>
+                            <span>{start}–{start + 3}</span>
+                            <span style={{ ...subLine, color: C.text3, opacity: used ? 1 : 0.6 }}>
+                              {used ? (zh ? `已有 ${used} 格` : `${used} used`) : (zh ? '空' : 'Empty')}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : SLOT_GROUPS.map((g) => (
+                    <div key={g.label} style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+                      {g.slots.map((sn) => {
+                        const on = storeSlot === sn;
+                        const used = bankBySlot.has(sn);
+                        return (
+                          <button key={sn} onClick={() => setStoreSlot(sn)} style={{
+                            flex: 1, minWidth: 0, height: 44, borderRadius: 9, cursor: 'pointer', padding: '0 4px',
+                            display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2,
+                            background: on ? `${g.color}22` : 'rgba(255,255,255,0.035)',
+                            border: `1px solid ${on ? g.color : C.line}`,
+                            color: on ? g.color : (used ? C.text2 : C.text3), fontSize: 11, fontWeight: 800, fontFamily: C.font,
+                          }}>
+                            <span>{sn}</span>
+                            <span style={{ ...subLine, color: C.text3, opacity: used ? 1 : 0.6 }}>
+                              {used ? nameOf(sn) : (zh ? '空' : 'Empty')}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                  <input value={storeName} onChange={(e) => setStoreName(e.target.value)} maxLength={24} placeholder={zh ? '音色名称' : 'Tone name'} style={{
+                    width: '100%', padding: '10px 12px', borderRadius: 10, boxSizing: 'border-box', marginTop: 8,
+                    background: 'rgba(255,255,255,0.045)', border: `1px solid ${C.line2}`, color: C.text,
+                    fontSize: 16, outline: 'none', fontFamily: C.font,
+                  }} />
+                  {/* 选中即预告：占用的格会先问一句，不会直接盖掉 */}
+                  {occupied.length > 0 && (
+                    <div style={{ marginTop: 8, fontSize: 11, color: C.gold, fontFamily: C.font, textAlign: 'center', lineHeight: 1.5 }}>
+                      {packTones
+                        ? (zh ? `第 ${targets[0]}–${targets[3]} 格里已有 ${occupied.length} 格音色，存入前会再确认` : `${occupied.length} of slots ${targets[0]}–${targets[3]} are in use — you'll be asked before overwriting`)
+                        : (zh ? `第 ${storeSlot} 格已有音色，存入前会再确认` : `Slot ${storeSlot} is in use — you'll be asked before overwriting`)}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+                    <button onClick={closeStore} style={ghostBtn}>{zh ? '取消' : 'Cancel'}</button>
+                    <button
+                      disabled={!canStore}
+                      onClick={() => {
+                        if (!canStore) return;
+                        /* D-07：目标格里有现成音色 → 先切到确认态，不直接写 */
+                        if (occupied.length > 0) { setStoreConfirm(true); return; }
+                        doStore();
+                      }}
+                      style={{
+                        flex: 1, height: 40, borderRadius: 11, border: 'none',
+                        cursor: canStore ? 'pointer' : 'default',
+                        background: canStore ? C.brand : 'rgba(255,255,255,0.06)',
+                        color: canStore ? '#3b281c' : C.text3, fontSize: 11.5, fontWeight: 800, fontFamily: C.font,
+                      }}
+                    >{zh ? '存入' : 'SAVE'}</button>
+                  </div>
+                </>
+              )}
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* ★★ v3.76（E5）：删除二次确认 —— 删除不可撤销、没有回收站 */}
       {delConfirm && (

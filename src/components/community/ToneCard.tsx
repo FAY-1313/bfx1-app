@@ -8,9 +8,9 @@
 import React from 'react';
 import { C, Avatar, CountChip, Badge, IconPlay } from './parts';
 import type { CommunityTone } from '../../services/toneCommunity';
-import { guessStyle } from '../../data/toneStyles';
+import { guessStyle, TONE_STYLE_EN } from '../../data/toneStyles';
 
-export default function ToneCard({ tone, coverUrl, officialName, authorName, onOpen, onTrial }: {
+export default function ToneCard({ tone, coverUrl, officialName, authorName, onOpen, onTrial, lang = 'zh' }: {
   tone: CommunityTone;
   coverUrl?: string;
   /** 官方账号显示名（'B&F core' → 'B&F 官方'） */
@@ -19,8 +19,12 @@ export default function ToneCard({ tone, coverUrl, officialName, authorName, onO
   authorName?: string;
   onOpen: () => void;
   onTrial: () => void;
+  /** ★ 2026-12-08（D-16）：英文界面下风格名走 TONE_STYLE_EN（云端存的是中文枚举） */
+  lang?: string;
 }) {
+  const zh = lang !== 'en';
   const style = tone.style || guessStyle(tone.tags, tone.category);
+  const styleLabel = zh ? style : (TONE_STYLE_EN[style] || style);
   const official = tone.official === true;
   const cover = coverUrl || tone.coverUrl;
 
@@ -54,19 +58,22 @@ export default function ToneCard({ tone, coverUrl, officialName, authorName, onO
           {official && <Badge text={officialName} />}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 5, minWidth: 0 }}>
-          <span style={{ fontSize: 11, color: C.text3, fontFamily: C.font, flexShrink: 0, maxWidth: 96, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+        {/* ★ 2026-12-08（D-12）：这一行最坏约 274px，而 320 宽时文字区只有约 148px ——
+            整行加 overflow:hidden 兜底；标签优先收缩省略，其次是作者名，风格徽章不收缩。 */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 5, minWidth: 0, overflow: 'hidden' }}>
+          <span style={{ fontSize: 11, color: C.text3, fontFamily: C.font, flex: '0 1 auto', minWidth: 28, maxWidth: 96, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
             @{official ? officialName : (authorName || tone.author)}
           </span>
           {style && (
             <span style={{
               flexShrink: 0, padding: '1px 6px', borderRadius: 5, background: C.brandSoft,
               border: `1px solid ${C.brandLine}`, color: C.brand, fontSize: 11, fontWeight: 750, fontFamily: C.font,
-            }}>{style}</span>
+              whiteSpace: 'nowrap',
+            }}>{styleLabel}</span>
           )}
           {(tone.tags || []).slice(0, 2).map((tg) => (
             <span key={tg} style={{
-              flexShrink: 0, fontSize: 11, color: C.text3, fontFamily: C.font,
+              flex: '0 4 auto', minWidth: 0, fontSize: 11, color: C.text3, fontFamily: C.font,
               whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 62,
             }}>#{tg}</span>
           ))}
@@ -81,7 +88,8 @@ export default function ToneCard({ tone, coverUrl, officialName, authorName, onO
       {/* 直接试用（右侧播放键） */}
       <button
         onClick={(e) => { e.stopPropagation(); onTrial(); }}
-        title="试用"
+        title={zh ? '试用' : 'Try'}
+        aria-label={zh ? '试用' : 'Try'}
         style={{
           width: 42, height: 42, borderRadius: 12, flexShrink: 0, cursor: 'pointer',
           display: 'flex', alignItems: 'center', justifyContent: 'center',

@@ -8,7 +8,7 @@
  * 为什么改成用户名+密码：短信验证码通道不可用；用户名+密码是 CloudBase 原生账号，
  * 登录后 uid 跨设备稳定，社区音色 / 关注 / 收藏都走云端。
  */
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { C } from './parts';
 import {
   loginWithUsername, registerWithUsername, isUsernameTaken,
@@ -34,6 +34,22 @@ export default function LoginForm({
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState('');
   const [probe, setProbe] = useState('');
+  /* ★ 2026-12-08（D-20 · 用户拍板「增加忘记密码入口」）：
+     后端没有自助重置（账号只有用户名 + 密码，没绑手机 / 邮箱，见 services/userAuth.ts 文件头），
+     所以入口点开后只在表单里原地展开一段说明，再点一次收起。 */
+  const [forgotOpen, setForgotOpen] = useState(false);
+  /* ★ 2026-12-08（D-25）：「检测云端社区」是售后诊断工具，不再给所有用户看 ——
+     长按标题 `BFX1 · ACCOUNT` 约 1 秒才显示。 */
+  const [probeVisible, setProbeVisible] = useState(false);
+  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelHold = () => {
+    if (holdTimer.current) { clearTimeout(holdTimer.current); holdTimer.current = null; }
+  };
+  const startHold = () => {
+    cancelHold();
+    holdTimer.current = setTimeout(() => { holdTimer.current = null; setProbeVisible(true); }, 1000);
+  };
+  useEffect(() => cancelHold, []);
 
   const clean = username.trim();
   const canSubmit = clean.length >= NAME_MIN && password.length >= PASSWORD_MIN && !loading;
@@ -78,7 +94,7 @@ export default function LoginForm({
 
   const toggleMode = async () => {
     const next = mode === 'login' ? 'register' : 'login';
-    setMode(next); setErr(''); setPassword2('');
+    setMode(next); setErr(''); setPassword2(''); setForgotOpen(false);
     if (next === 'register' && clean.length >= NAME_MIN) {
       const taken = await isUsernameTaken(clean);
       if (taken) setErr(errText('user_exists'));
@@ -108,7 +124,18 @@ export default function LoginForm({
 
   const body = (
     <>
-      <div style={{ fontSize: 11, fontWeight: 800, color: C.brand, fontFamily: C.font, letterSpacing: '0.16em', marginBottom: 8 }}>
+      {/* 长按约 1 秒 → 显示「检测云端社区」诊断入口（普通用户看不到，售后可用） */}
+      <div
+        onPointerDown={startHold}
+        onPointerUp={cancelHold}
+        onPointerLeave={cancelHold}
+        onPointerCancel={cancelHold}
+        onContextMenu={(e) => e.preventDefault()}
+        style={{
+          fontSize: 11, fontWeight: 800, color: C.brand, fontFamily: C.font, letterSpacing: '0.16em', marginBottom: 8,
+          userSelect: 'none', WebkitUserSelect: 'none', WebkitTouchCallout: 'none',
+        }}
+      >
         BFX1 · ACCOUNT
       </div>
       <div style={{ fontSize: 18, fontWeight: 800, color: C.text, fontFamily: C.font, lineHeight: 1.35, marginBottom: 7 }}>
@@ -130,6 +157,9 @@ export default function LoginForm({
         onFocus={focusIntoView}
         placeholder={zh ? '用户名' : 'Username'}
         autoComplete="username"
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
         style={{ ...inputBase, marginBottom: 10 }}
       />
       <input
@@ -177,36 +207,67 @@ export default function LoginForm({
           ? (zh ? '登录' : 'SIGN IN')
           : (zh ? '注册并登录' : 'CREATE & SIGN IN')}</button>
 
-      <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 14 }}>
+      {/* ★ 2026-12-08（D-20）：文字按钮的可点高度做到 ≥40px（minHeight + 左右 padding），字号不变 */}
+      <div style={{ marginTop: 6, display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'center', columnGap: 10 }}>
         <button onClick={() => { void toggleMode(); }} style={{
           border: 'none', background: 'transparent', color: C.brand, cursor: 'pointer',
-          fontSize: 11.5, fontWeight: 700, fontFamily: C.font, padding: '6px 2px',
+          fontSize: 11.5, fontWeight: 700, fontFamily: C.font,
+          minHeight: 40, padding: '0 8px', display: 'inline-flex', alignItems: 'center',
         }}>{mode === 'login'
           ? (zh ? '没有账号？注册' : 'No account? Register')
           : (zh ? '已有账号？登录' : 'Have an account? Sign in')}</button>
-        <button onClick={() => { void doProbe(); }} style={{
-          border: 'none', background: 'transparent', color: C.text3, cursor: 'pointer',
-          fontSize: 11, fontFamily: C.font, padding: '6px 2px',
-        }}>{zh ? '检测云端社区' : 'Check cloud'}</button>
+        {mode === 'login' && (
+          <button
+            onClick={() => setForgotOpen((v) => !v)}
+            aria-expanded={forgotOpen}
+            style={{
+              border: 'none', background: 'transparent', color: forgotOpen ? C.text2 : C.text3, cursor: 'pointer',
+              fontSize: 11.5, fontWeight: 600, fontFamily: C.font,
+              minHeight: 40, padding: '0 8px', display: 'inline-flex', alignItems: 'center',
+            }}
+          >{zh ? '忘记密码？' : 'Forgot password?'}</button>
+        )}
       </div>
-      {!!probe && (
-        <div style={{ marginTop: 2, fontSize: 10.5, color: C.text3, fontFamily: C.font, textAlign: 'center' }}>
-          {probe}
+      {mode === 'login' && forgotOpen && (
+        <div style={{
+          marginTop: 2, padding: '10px 12px', borderRadius: 11,
+          background: 'rgba(255,255,255,0.035)', border: `1px solid ${C.line}`,
+          fontSize: 11, color: C.text2, fontFamily: C.font, lineHeight: 1.75, textAlign: 'left',
+        }}>
+          {zh
+            ? '账号目前没有绑定手机或邮箱，暂时不能自助找回密码。请联系 B&F 官方客服并提供你的用户名，由我们为你重置。'
+            : "Accounts aren't linked to a phone number or email yet, so self-service password recovery isn't available for now. Please contact official B&F support with your username and we'll reset it for you."}
+        </div>
+      )}
+      {probeVisible && (
+        <div style={{ marginTop: 2, textAlign: 'center' }}>
+          <button onClick={() => { void doProbe(); }} style={{
+            border: 'none', background: 'transparent', color: C.text3, cursor: 'pointer',
+            fontSize: 11, fontFamily: C.font,
+            minHeight: 40, padding: '0 8px', display: 'inline-flex', alignItems: 'center',
+          }}>{zh ? '检测云端社区' : 'Check cloud'}</button>
+          {!!probe && (
+            <div style={{ fontSize: 10.5, color: C.text3, fontFamily: C.font, textAlign: 'center' }}>
+              {probe}
+            </div>
+          )}
         </div>
       )}
 
       {/* ★ 2026-11-19（合规）：原来这两个是纯文字 span，点了没反应。
           应用宝/工信部要求「隐私政策必须可访问」，纯文字会被判隐私政策缺失。
           改为可点击，走 window.open(_system) —— 与项目内其它外链一致，
-          Capacitor 下会交给系统浏览器打开，Web 下则新开标签页。 */}
-      <div style={{ marginTop: 13, fontSize: 11, color: C.text3, fontFamily: C.font, lineHeight: 1.7, textAlign: 'center' }}>
+          Capacitor 下会交给系统浏览器打开，Web 下则新开标签页。
+          ★ 2026-12-08（D-20）：两个链接改 inline-block + 上下 padding，可点高度从 16 提到约 35，
+          行高随之变高，不再和下面的「先不登录」贴在一起；容器 marginTop 相应收一点。 */}
+      <div style={{ marginTop: 6, fontSize: 11, color: C.text3, fontFamily: C.font, lineHeight: 1.7, textAlign: 'center' }}>
         {zh ? '继续即表示同意' : 'By continuing you agree to '}
         <a
           href="https://www.brian-fay.com/terms.html"
           target="_blank"
           rel="noopener noreferrer"
           onClick={(e) => { e.preventDefault(); window.open('https://www.brian-fay.com/terms.html', '_system'); }}
-          style={{ color: C.text2, textDecoration: 'underline', cursor: 'pointer' }}
+          style={{ color: C.text2, textDecoration: 'underline', cursor: 'pointer', display: 'inline-block', padding: '8px 3px' }}
         >{zh ? '《用户协议》' : 'Terms'}</a>
         {zh ? '与' : ' and '}
         <a
@@ -214,13 +275,13 @@ export default function LoginForm({
           target="_blank"
           rel="noopener noreferrer"
           onClick={(e) => { e.preventDefault(); window.open('https://www.brian-fay.com/privacy.html', '_system'); }}
-          style={{ color: C.text2, textDecoration: 'underline', cursor: 'pointer' }}
+          style={{ color: C.text2, textDecoration: 'underline', cursor: 'pointer', display: 'inline-block', padding: '8px 3px' }}
         >{zh ? '《隐私政策》' : 'Privacy Policy'}</a>
       </div>
 
       {onCancel && (
         <button onClick={onCancel} style={{
-          width: '100%', height: 38, marginTop: 6, borderRadius: 11, border: 'none', background: 'transparent',
+          width: '100%', height: 40, marginTop: 6, borderRadius: 11, border: 'none', background: 'transparent',
           color: C.text3, fontSize: 11.5, fontWeight: 650, fontFamily: C.font, cursor: 'pointer',
         }}>{zh ? '先不登录' : 'Not now'}</button>
       )}

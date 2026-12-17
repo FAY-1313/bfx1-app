@@ -46,16 +46,17 @@ function readBank(): Record<number, LocalPreset> {
   }
 }
 
-function writeBank(bank: Record<number, LocalPreset>): void {
+function writeBank(bank: Record<number, LocalPreset>): boolean {
   try {
     localStorage.setItem(BANK_KEY, JSON.stringify(bank));
-  } catch { /* ignore quota errors */ }
+    return true;
+  } catch { return false; }
 }
 
-export function savePresetLocal(data: LocalPreset): void {
+export function savePresetLocal(data: LocalPreset): boolean {
   const bank = readBank();
   bank[data.slot] = { ...data, savedAt: Date.now() };
-  writeBank(bank);
+  return writeBank(bank);
 }
 
 export function getPresetLocal(slot: number): LocalPreset | null {
@@ -262,10 +263,11 @@ function readBank16(): BankItem[] {
   }
 }
 
-function writeBank16(items: BankItem[]): void {
+function writeBank16(items: BankItem[]): boolean {
   try {
     localStorage.setItem(BANK16_KEY, JSON.stringify(normalizeSlots(items)));
-  } catch { /* ignore quota errors */ }
+    return true;
+  } catch { return false; }
 }
 
 /** 16 格完整视图（含空槽）—— 供网格 UI 使用 */
@@ -309,7 +311,7 @@ export function saveBankSlot(slot: number, name: string, data: LocalPreset): Ban
     data: { ...data, slot, name: finalName },
   };
   items[i] = item;
-  writeBank16(items);
+  if (!writeBank16(items)) return null;
   /* ★★ v3.76（D1）：用户又存了东西 → 「主动清空」状态不再成立，撤掉标记 */
   try { localStorage.removeItem(LOCAL_BANK_CLEARED_KEY); } catch { /* ignore */ }
   return item;

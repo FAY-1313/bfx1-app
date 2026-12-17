@@ -12,7 +12,7 @@ export function showDiagBar(msg: string): void {
     d.id = id;
     d.textContent = '⚠ ' + msg;
     d.style.cssText =
-      'position:fixed;left:8px;right:8px;top:calc(env(safe-area-inset-top,0px) + 60px);' +
+      'position:fixed;left:8px;right:8px;top:calc(var(--sa-top, 0px) + 60px);' +
       'z-index:99999;background:rgba(170,28,28,.96);color:#fff;padding:10px 12px;' +
       'border-radius:10px;font-size:11px;line-height:1.5;word-break:break-all;' +
       'box-shadow:0 6px 20px rgba(0,0,0,.5)';

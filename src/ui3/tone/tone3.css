@@ -23,13 +23,17 @@
   touch-action: pan-y;
   color: var(--t3-silk);
   background-color: #101318;
+  /* ★ 2026-12-08（用户：换底板颜色要修好）：最上面叠一层 --bfx-page-tint。
+     顶栏空白处点一下换底板色（services/accentTheme.ts），颜色以前只写在 Index 根容器上，
+     被这里不透明的金属底完全盖住 → 点了没有任何变化。没选过颜色时变量不存在 = 透明，观感不变。 */
   background-image:
+    linear-gradient(var(--bfx-page-tint, transparent), var(--bfx-page-tint, transparent)),
     radial-gradient(120% 60% at 50% -10%, rgba(255, 165, 58, 0.05), transparent 60%),
     radial-gradient(90% 50% at 15% 100%, rgba(87, 227, 165, 0.025), transparent 70%),
     linear-gradient(180deg, rgba(10, 12, 16, 0.48), rgba(10, 12, 16, 0.62) 46%, rgba(7, 9, 12, 0.76)),
     url('/assets/tone/metal-bg.jpg');
-  background-size: auto, auto, auto, cover;
-  background-position: center, center, center, center top;
+  background-size: auto, auto, auto, auto, cover;
+  background-position: center, center, center, center, center top;
   background-repeat: no-repeat;
   font-family: "Barlow-Regular_2", "Barlow", "DIN Alternate", system-ui, -apple-system, sans-serif;
   -webkit-tap-highlight-color: transparent;
@@ -54,7 +58,9 @@
   width: 100%;
   max-width: 720px;
   margin: 0 auto;
-  padding: 4px var(--t3pad) calc(6px + env(safe-area-inset-bottom));
+  /* ★ 2026-12-08：去掉这里的 env(safe-area-inset-bottom) —— #root 已经用 --sa-bottom 让过底部安全区，
+     这里再加一次，带 Home 指示条的 iPhone 上首页底部会多出 34px、放不满一屏。 */
+  padding: 4px var(--t3pad) 6px;
 }
 
 /* ── 区块 ── */
@@ -308,6 +314,7 @@
   margin: -4px calc(-1 * var(--t3pad)) 6px;
   padding: 4px var(--t3pad) 6px;
   background:
+    linear-gradient(var(--bfx-page-tint, transparent), var(--bfx-page-tint, transparent)),
     linear-gradient(180deg, rgba(12, 15, 19, 0.58), rgba(12, 15, 19, 0.76)),
     url('/assets/tone/metal-bg.jpg') center top / cover no-repeat;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
@@ -1469,6 +1476,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  position: relative;
   width: 30px;
   height: 30px;
   padding: 0;
@@ -1833,3 +1841,6 @@
 }
 .t3pre-save:disabled { opacity: .5; cursor: default; }
 .t3pre-hint { font-size: 8px; line-height: 1.3; color: #7f878f; text-align: right; }
+
+/* ★ 2026-12-08：弹层关闭键的可点区域扩到 44×44（视觉仍是 30×30） */
+.t3sheet-close::after { content: ''; position: absolute; inset: -7px; }

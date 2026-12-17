@@ -17,6 +17,7 @@ import type { BankItem } from '../../services/localPresets';
 import { uploadTone, uploadImage, compressImageToJPEG } from '../../services/toneCommunity';
 /* ★ 2026-11-04（用户拍板）：社区分享支持**整组 4 格**，与"我的音色库 · 整组上传"同一套闸门。 */
 import { checkGroupModels, groupCheckReason } from '../../services/uploadGuard';
+import { useOverlay } from '../../hooks/useOverlay';
 
 const GROUP_COLORS: Record<string, string> = { A: '#ECECEC', B: '#3DDC84', C: '#E2C044', D: '#4CC9F0' };
 const SUGGEST_TAGS = ['Vox', 'Marshall', 'Mesa', 'Fender', '延迟', '混响', '低切', 'Solo', '扫弦'];
@@ -80,6 +81,13 @@ export default function UploadSheet({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [picked]);
 
+  /* ★ 2026-12-08（D-04）：安卓返回键逐层退 —— 先登记「关闭弹层」，第 2 步时再压一层「回第 1 步」。
+     后登记的在栈顶：第 2 步按返回只回第 1 步（已填的名称 / 风格 / 标签 / 简介都还在），再按才关弹层。
+     发布请求在途时吞掉返回键，不让弹层在结果回来前被关掉。
+     只接返回键（block:false）—— 社区面板已由主壳屏蔽首页。必须放在下面的提前 return 之前。 */
+  useOverlay(open, () => { if (!busy) onClose(); }, { block: false });
+  useOverlay(open && step === 2, () => { if (!busy) { setStep(1); setNotice(''); } }, { block: false });
+
   if (!open) return null;
 
   const addTag = () => {
@@ -109,7 +117,7 @@ export default function UploadSheet({
 
   const submit = async () => {
     if (!groupCheck.ok) {
-      setNotice(groupCheckReason(groupCheck, false));
+      setNotice(groupCheckReason(groupCheck, !zh));
       return;
     }
     if (!name.trim()) { setNotice(zh ? '音色名称必填' : 'Name required'); return; }
@@ -149,7 +157,7 @@ export default function UploadSheet({
         {/* 头部 */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '12px 12px 10px', flexShrink: 0, borderBottom: `1px solid ${C.line}` }}>
           {step === 2 && (
-            <button onClick={() => { setStep(1); setNotice(''); }} style={{ width: 34, height: 34, borderRadius: 10, border: 'none', background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <button onClick={() => { setStep(1); setNotice(''); }} aria-label={zh ? '上一步' : 'Previous step'} style={{ width: 34, height: 34, borderRadius: 10, border: 'none', background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <IconBack size={18} />
             </button>
           )}
@@ -202,7 +210,7 @@ export default function UploadSheet({
                           <div key={sn} style={{
                             fontSize: 10.5, color: gItems[k]?.data ? C.text2 : C.text3, fontFamily: C.font,
                             whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-                          }}>{gItems[k]?.data ? (gItems[k]!.name || '未命名') : (zh ? '空' : 'EMPTY')}</div>
+                          }}>{gItems[k]?.data ? (gItems[k]!.name || (zh ? '未命名' : 'Untitled')) : (zh ? '空' : 'EMPTY')}</div>
                         ))}
                       </div>
                     </button>
@@ -220,7 +228,7 @@ export default function UploadSheet({
                   <span style={{ fontSize: 11, fontWeight: 800, color: C.brand, fontFamily: C.font }}>{['A', 'B', 'C', 'D'][Math.floor((slot - 1) / 4)]}{slot}</span>
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 11.5, fontWeight: 700, color: C.text, fontFamily: C.font, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{picked.name || '未命名'}</div>
+                  <div style={{ fontSize: 11.5, fontWeight: 700, color: C.text, fontFamily: C.font, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{picked.name || (zh ? '未命名' : 'Untitled')}</div>
                   <div style={{ fontSize: 11, color: C.text3, fontFamily: C.font, marginTop: 2 }}>
                     {zh ? `来自${LOCAL_BANK_ZH}` : 'From my saved tones'} · {zh ? '整组 4 格音色包' : '4-slot group pack'}
                   </div>
@@ -314,7 +322,7 @@ export default function UploadSheet({
               <button
                 disabled={!canNext}
                 onClick={() => {
-                  if (!groupCheck.ok) { setNotice(groupCheckReason(groupCheck, false)); return; }
+                  if (!groupCheck.ok) { setNotice(groupCheckReason(groupCheck, !zh)); return; }
                   setNotice(''); setStep(2);
                 }}
                 style={{

@@ -199,7 +199,7 @@ const EA_PKT_RETRY_DELAY_MS = 6;
 // ─── PGA I2C Commands ──────────────────────────────────────────────
 // ─── 协议帧编解码：见 ./protocol/frames.ts（纯函数，2026-11-24 搬出）────────
 import { WriteGate } from './transport/writeGate';
-import { I2C_DEVICE, I2C_REG_PGA, buildI2CFrame, pgaLevelToValue, buildFrame, buildFrameSub, parseFrame } from './protocol/frames';
+import { clampPgaLevel, I2C_DEVICE, I2C_REG_PGA, buildI2CFrame, pgaLevelToValue, buildFrame, buildFrameSub, parseFrame } from './protocol/frames';
 export { buildI2CFrame, pgaLevelToValue, calcChecksum, buildFrame, buildFrameSub, parseFrame } from './protocol/frames';
 
 // ─── Device info ────────────────────────────────────────────────────
@@ -224,7 +224,11 @@ class BLEManager {
   private _onChannelPush: ((ch: number) => void) | null = null;
   /* ★S2c：设备→App 3 字节事件帧 [0xEF, evt, ch] */
   private _onDeviceEvent: ((evt: number, ch: number) => void) | null = null;
-  private _commitWaiters: Map<number, (ok: boolean) => void> = new Map();
+  // E9 / E7 串行，只有一笔可以接受无频道的旧版回执。
+  private _commitSession: { ch: number; reply?: (code: number | null) => void } | null = null;
+  private _ignoreBareAckUntil = 0;
+  private _linkRevision = 0;
+  get linkRevision(): number { return this._linkRevision; }
   /* ★★★ 2026-11-03（上传校验闭环）：整表回读的暂存。
    *   固件收到 `EF EE ED <ch>` 后，用 `EC` 帧把该频道 117 条逐条回传（帧里不带频道号，
    *   所以同一时刻只允许一轮回读）；回读完补一帧 `EF 06 <ch>` = 本轮结束。
@@ -369,6 +373,7 @@ class BLEManager {
   get demoMode(): boolean { return this._demoMode; }
   setDemoMode(on: boolean): void {
     if (on === this._demoMode && this._connectedDeviceId === null) return;
+    this._cancelCommit();
     this._demoMode = on;
     this._demoRegs.clear();
     this._demoChannel = 1;
@@ -554,6 +559,7 @@ class BLEManager {
   }
 
   private async _connectInternal(deviceId: string, deviceName?: string): Promise<boolean> {
+    this._cancelCommit();
     if (this._demoMode) {
       /* 演示模式：直接建立虚拟连接，不做 GATT 发现/MTU 协商 */
       this._connectedDeviceId = deviceId || DEMO_DEVICE_ID;
@@ -606,7 +612,7 @@ class BLEManager {
                以前会各自死等到 3s 超时；重连后第一批帧就排在这些死等后面。 */
             this._resetWriteChain();
             this._finishRead();
-            this._commitWaiters.clear();
+            this._cancelCommit();
             /* ★ 2026-10-20（C3）：断线 = 硬件开关状态未知 → 清空影子表，
                重连后第一次 applySwitchState 必定全量写 9 条，不会再留错位。 */
             resetSwitchShadow();
@@ -824,6 +830,7 @@ class BLEManager {
        已经是 null → 旧实现直接 return，谁也不知道用户要求过断开 → 退避到点后照样
        把设备连回来（用户看到「断了又自己连上」）。 */
     this._manualDiscCount++;
+    this._cancelCommit();
     /* ★ 2026-11-16：主动断开也要清队列 / 收尾回读 —— 否则挂住的写会把下次连接拖死 */
     this._resetWriteChain();
     this._finishRead();
@@ -926,7 +933,7 @@ class BLEManager {
     /* ★ 2026-11-16：死链 → 队列 / 回读 / 提交等待全部作废，重连后从干净状态开始 */
     this._resetWriteChain();
     this._finishRead();
-    this._commitWaiters.clear();
+    this._cancelCommit();
     try {
       const { BleClient } = await importBlePlugin();
       if (BleClient) await withTimeout(BleClient.disconnect(id), 900, 'reset link').catch(() => {});
@@ -1099,8 +1106,9 @@ class BLEManager {
     return this.writeRegister(def.regAddr, regValue, CMD_WRITE);
   }
 
-  /** Write PGA gain via I2C (level 0-10, 0-30dB, 3dB step) */
+  /** Write PGA gain via I2C (level 0-7, 0-21dB, 3dB step) */
   async writePGA(level: number): Promise<boolean> {
+    level = clampPgaLevel(level);
     if (!this._connectedDeviceId) return false;
     if (this._demoMode) { this._demoRegs.set(0x30, level); return true; }
     // ★ 2026-10-07: PGA 与寄存器共用同一条 BLE 写特征, 同样过闸门
@@ -1563,30 +1571,23 @@ class BLEManager {
         this._finishRead();
         return;
       }
-      const w = this._commitWaiters.get(ch);
-      if (w && (evt === 0x03 || evt === 0x04)) {
-        this._commitWaiters.delete(ch);
-        w(evt === 0x03);
-      } else if (this._commitCodeWaiter && (evt === 0x03 || evt === 0x04 || evt === 0x05)) {
-        /* E7 查询的回答（03 / 04 / 05） */
-        this._commitCodeWaiter(evt);
+      const pending = this._commitSession;
+      if (pending?.reply) {
+        const code = parseCommitCode(data, pending.ch);
+        if (code !== null) pending.reply(code);
       }
       this._onDeviceEvent?.(evt, ch);
       return;
     }
-    /* ★ 2026-12-09：固件文档只写了回执是 `03 / 04 / 05`，没写帧长。上面按 3 字节 `EF evt ch` 处理；
-       这里兜住「裸 1–2 字节回执」的情况 —— **只在正等着回执时**才这样解释，
-       否则单字节 03/04/05 会被下面当成频道号（1 字节频道应答的兼容分支）。 */
-    if (data.length <= 2 && (data[0] === 0x03 || data[0] === 0x04 || data[0] === 0x05)
-      && (this._commitCodeWaiter || this._commitWaiters.size)) {
-      const code = data[0];
-      if (this._commitCodeWaiter) { this._commitCodeWaiter(code); return; }
-      if (code !== 0x05) {
-        const key = (data.length === 2 && this._commitWaiters.has(data[1]))
-          ? data[1] : this._commitWaiters.keys().next().value;
-        const w = key === undefined ? undefined : this._commitWaiters.get(key);
-        if (w && key !== undefined) { this._commitWaiters.delete(key); w(code === 0x03); return; }
+    // 带频道号的短回执必须匹配。丢弃重复通知，避免把第二个 03 当作切到 1c。
+    if ((data.length === 1 || data.length === 2) && isCommitCode(data[0])) {
+      const pending = this._commitSession;
+      if (pending) {
+        const code = parseCommitCode(data, pending.ch);
+        if (code !== null) pending.reply?.(code);
+        return;
       }
+      if (data.length === 2 || (!this._onChannelFrame && Date.now() < this._ignoreBareAckUntil)) return;
     }
     if (data.length === 2 && data[0] === CMD_CHANNEL) {
       const ch = data[1];
@@ -1819,25 +1820,12 @@ class BLEManager {
     return this._writeToneFrame(0xE8, ((typ & 3) << 5) | (ch & 0x1f), 0, 0);
   }
 
-  /**
-   * 单次等待提交结果：true/false = 设备给了明确结论；null = 超时（那一帧通知没到）
-   *
-   * ★★★ 2026-11-02：把"等通知"拆成可重试的一小步。
-   *   设备回的是 `EF 03/04 ch` 这种一次性下行通知，BLE TX 缓冲忙时会被暂存，
-   *   而 App 刚连发 117 条 EB，缓冲正好是忙的 ⇒ 通知经常到不了，
-   *   于是"设备写成功了、App 报失败"。现在改成：先等 2 秒通知，没来就主动问。
-   */
-  private _awaitCommit(ch: number, ms: number): Promise<boolean | null> {
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this._commitWaiters.delete(ch);
-        resolve(null);
-      }, ms);
-      this._commitWaiters.set(ch, (ok: boolean) => {
-        clearTimeout(timer);
-        resolve(ok);
-      });
-    });
+  private _cancelCommit(): void {
+    this._linkRevision++;
+    const pending = this._commitSession;
+    this._commitSession = null;
+    pending?.reply?.(null);
+    this._ignoreBareAckUntil = 0;
   }
 
   /**
@@ -1869,69 +1857,64 @@ class BLEManager {
     }
   }
 
-  /**
-   * ★★★ 2026-11-03（用户拍板）：**提交只发不等**。
-   *
-   *   E9 是"落盘 + 重算快切表"的提交帧，设备收到就会执行；回执改由**设备闪灯**表达
-   *   （单频道上传闪该灯位，整组上传闪该组 4 灯，失败红快闪），APK 不再等任何回包。
-   *
-   *   为什么彻底不等：回执通道（notify）在刚连发上百帧 EB 之后必然拥塞，历史上一路
-   *   误报"写入失败"，而参数其实早就写好了 —— 用户已经明确要求去掉这条提示。
-   *   代价：App 报的"已上传"是**乐观提示**，不代表设备一定落盘；
-   *        真正的结果以设备灯为准（闪 5 秒 = 成功，红快闪 = 落盘失败）。
-   *
-   * @param grp 0 = 只闪该频道灯位；1 = 该组 4 个灯位一起闪（写进帧 data[2]）
-   */
+  /** 只发送 E9，结果由 commitTone 统一判断。 */
   sendCommit(ch: number, grp = 0): Promise<boolean> {
     return this._writeToneFrame(0xE9, ch & 0x1f, grp ? 1 : 0, 0);
   }
 
-  /**
-   * ★★★ 2026-12-09（固件文档《APP_恢复出厂音色_协议与流程_20261209》§3.3 / §3.4 / §四）：
-   *   **提交并确认回执**。E9 发出后等 `03`（成功）/ `04`（落盘失败）通知最多 1 秒；
-   *   没等到就发 `E7 <ch>` 主动查询（03 成功 / 04 落盘失败 / 05 设备没收到 E9）。
-   *   04、05 按文档只重发 E9，不重传 EB；最多重试 2 次。
-   *
-   *   返回：'ok' 设备确认已落盘 · 'fail' 设备明确报失败 · 'unknown' 始终没拿到回执
-   *   （通知丢了、查询也没读到 —— 不等于失败，调用方只做提示，不中止）· 'send' 帧没发出去。
-   */
-  async commitTone(ch: number, grp = 0): Promise<'ok' | 'fail' | 'unknown' | 'send'> {
-    if (this._demoMode) return (await this.sendCommit(ch, grp)) ? 'ok' : 'send';
-    let last: 'fail' | 'unknown' = 'unknown';
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const waiter = this._awaitCommit(ch, 1000);
-      if (!(await this.sendCommit(ch, grp))) { this._commitWaiters.delete(ch); return 'send'; }
-      let code: number | null = null;
-      const pushed = await waiter;
-      if (pushed !== null) code = pushed ? 0x03 : 0x04;
-      if (code === null) code = await this._queryCommit(ch);
-      if (code === 0x03) return 'ok';
-      if (code === 0x04) last = 'fail';
-      else if (code === null) return last;      // 查询也没结果：不再盲目重发 E9（每次 E9 都整包重写 flash）
-      /* 04 / 05 → 稍等再重发 E9 */
-      await new Promise((r) => setTimeout(r, 120));
+  /** 先挂回调再写帧，兼容在 GATT 写调用返回前到达的通知。
+   *  发送失败、超时、断线及正常完成均撤销本次等待，定时器不会影响下一次提交。 */
+  private async _commitRequest(cmd: 0xE9 | 0xE7, grp: number): Promise<number | null | 'send'> {
+    const pending = this._commitSession;
+    if (!pending) return 'send';
+    let finish: (code: number | null) => void;
+    const result = new Promise<number | null>((resolve) => { finish = resolve; });
+    pending.reply = finish;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const sent = cmd === 0xE9
+        ? await this.sendCommit(pending.ch, grp)
+        : await this._writeToneFrame(0xE7, pending.ch, 0, 0);
+      if (!sent || pending !== this._commitSession) return 'send';
+      timer = setTimeout(() => finish(null), cmd === 0xE9 ? 1000 : 400);
+      return await result;
+    } catch {
+      return 'send';
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      pending.reply = undefined;
     }
-    return last;
   }
 
-  /** `E7 <ch>` 查询上一次提交结果：返回 0x03 / 0x04 / 0x05；读不到返回 null */
-  private async _queryCommit(ch: number): Promise<number | null> {
-    const waiter = this._awaitCommitCode(ch, 400);
-    if (!(await this._writeToneFrame(0xE7, ch & 0x1f, 0, 0))) { this._commitCodeWaiter = null; return null; }
-    const pushed = await waiter;
-    if (pushed !== null) return pushed;
-    /* 通知没到 → 读一次 F2 的当前值（固件把回执同时放在可读值里） */
-    const raw = await this.readRaw();
-    return parseCommitCode(raw, ch);
-  }
-
-  private _commitCodeWaiter: ((code: number) => void) | null = null;
-  private _awaitCommitCode(ch: number, ms: number): Promise<number | null> {
-    void ch;
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => { this._commitCodeWaiter = null; resolve(null); }, ms);
-      this._commitCodeWaiter = (code: number) => { clearTimeout(timer); this._commitCodeWaiter = null; resolve(code); };
-    });
+  /** 03 确认成功。04 / 05 只重试 E9，超时先问 E7 再读 F2，始终无回执则保持未确认。 */
+  async commitTone(ch: number, grp = 0): Promise<'ok' | 'fail' | 'unknown' | 'send'> {
+    if (this._commitSession || !Number.isInteger(ch) || ch < CHANNEL_MIN || ch > CHANNEL_MAX) return 'send';
+    if (this._demoMode) return (await this.sendCommit(ch, grp)) ? 'ok' : 'send';
+    const session = { ch };
+    this._commitSession = session;
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (session !== this._commitSession) return 'send';
+        let code = await this._commitRequest(0xE9, grp);
+        if (code === 'send' || session !== this._commitSession) return 'send';
+        if (code === null) {
+          code = await this._commitRequest(0xE7, 0);
+          if (session !== this._commitSession) return 'send';
+          if (code === 'send') return 'unknown';
+          if (code === null) code = parseCommitCode(await this.readRaw(), ch);
+        }
+        if (session !== this._commitSession) return 'send';
+        if (code === 0x03) return 'ok';
+        if (code === null) return 'unknown';
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 120));
+      }
+      return 'fail';
+    } finally {
+      if (session === this._commitSession) {
+        this._commitSession = null;
+        this._ignoreBareAckUntil = Date.now() + 1500;
+      }
+    }
   }
 
   // D7 (2026-09-22) 死代码清理: savePresetToHardware 已删除
@@ -1953,14 +1936,15 @@ async function importBlePlugin(): Promise<{
   }
 }
 
-/** 从 F2 读回的原始字节里取提交回执码：认 `EF code ch`，也认裸 `code` / `code ch` */
+function isCommitCode(code: number): boolean {
+  return code === 0x03 || code === 0x04 || code === 0x05;
+}
+
+/** 通知和 F2 读取使用同一规则。只有裸单字节回执本身不含频道号。 */
 function parseCommitCode(raw: number[] | null, ch: number): number | null {
-  if (!raw || !raw.length) return null;
-  const isCode = (c: number) => c === 0x03 || c === 0x04 || c === 0x05;
-  if (raw[0] === 0xEF && raw.length >= 2 && isCode(raw[1])) {
-    return raw.length < 3 || raw[2] === ch ? raw[1] : null;   // 别的频道的旧回执不算
-  }
-  if (raw.length <= 2 && isCode(raw[0])) return raw[0];
+  if (!raw?.length) return null;
+  if (raw.length === 3 && raw[0] === 0xEF && raw[2] === ch && isCommitCode(raw[1])) return raw[1];
+  if ((raw.length === 1 || (raw.length === 2 && raw[1] === ch)) && isCommitCode(raw[0])) return raw[0];
   return null;
 }
 
